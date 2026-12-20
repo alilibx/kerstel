@@ -61,13 +61,10 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 
 - [x] Kerstel Terminal release builds for macOS and Linux ([#121](https://github.com/alilibx/kerstel/issues/121))
 
-## 0.5.1: working with coding agents
-
-- [x] A docs page on working with coding agents, and a note on Kerstel that `kerstel init` offers to add to a project's `AGENTS.md` or `CLAUDE.md`
-
 ## 0.6.0: environments
 
 - [x] Environments (dev, staging, prod): one value per environment where a key needs it, picked by where the code runs, with `init` keeping `.env.production` and similar files instead of collapsing them ([#19](https://github.com/alilibx/kerstel/issues/19))
+- [x] A docs page on working with coding agents, and a note on Kerstel that `kerstel init` offers to add to a project's `AGENTS.md` or `CLAUDE.md`
 
 ## 0.7.0: machines
 

@@ -11,7 +11,7 @@
     },
     "apps/terminal": {
       "name": "@kerstel/terminal",
-      "version": "0.4.0",
+      "version": "0.6.0",
       "dependencies": {
         "@xterm/addon-fit": "0.10.0",
         "@xterm/xterm": "5.5.0",
@@ -19,25 +19,25 @@
     },
     "apps/website": {
       "name": "@kerstel/website",
-      "version": "0.4.0",
+      "version": "0.6.0",
       "dependencies": {
         "marked": "^18.0.13",
       },
     },
     "packages/cli": {
       "name": "@kerstel/cli",
-      "version": "0.4.0",
+      "version": "0.6.0",
       "dependencies": {
         "@clack/prompts": "^1.8.1",
       },
     },
     "packages/hook": {
       "name": "@kerstel/hook",
-      "version": "0.4.0",
+      "version": "0.6.0",
     },
     "packages/server": {
       "name": "@kerstel/server",
-      "version": "0.4.0",
+      "version": "0.6.0",
     },
   },
   "packages": {
