@@ -46,6 +46,7 @@
       onLink: openLink,
       onLinkHover: showLinkTip,
       onLinkLeave: hideLinkTip,
+      onCopyBlock: copyBlock,
       onKey: (e) => appShortcut(e),
       toast,
       onCommandDone: (pane, cmd, code) => {
@@ -518,6 +519,25 @@
     linkTip.hidden = true;
   }
 
+  // ---------- commands as blocks ----------
+  /** Copies a finished command's output. It may hold secrets, so it happens only when asked. */
+  async function copyBlock(pane, block) {
+    if (!pane || !block) { toast("No command has finished here yet."); return; }
+    const lines = pane.output(block);
+    if (!lines.length) { toast("That command printed nothing."); return; }
+    try {
+      await invoke("clipboard_write", { text: lines.join("\n") });
+      toast(`Copied ${lines.length} line${lines.length === 1 ? "" : "s"} of output.`);
+    } catch (e) {
+      toast(`Could not copy: ${e}`, "bad");
+    }
+  }
+
+  function selectOutput() {
+    const pane = active();
+    if (pane && !pane.selectOutput(pane.blockInView())) toast("No command output to select here.");
+  }
+
   // ---------- window actions ----------
   const modLabel = isMac ? "⌘" : "Ctrl⇧";
   document.querySelectorAll("kbd[data-mod]").forEach((k) => (k.textContent = modLabel + k.textContent));
@@ -570,6 +590,10 @@
     prevPane: () => goToPane(tabs.active?.layout.step(-1)),
     zoomPane,
     find: openFind,
+    prevCommand: () => active()?.jumpToPrompt(-1),
+    nextCommand: () => active()?.jumpToPrompt(1),
+    selectOutput,
+    copyOutput: () => copyBlock(active(), active()?.lastBlock()),
     findNext: () => findAgain(false),
     findPrev: () => findAgain(true),
     nextTab: () => activate(tabs.step(1)),
@@ -589,12 +613,12 @@
   const CHORDS = isMac
     ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
         newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[",
-        find: "⌘F", findNext: "⌘G", findPrev: "⌘⇧G",
+        find: "⌘F", findNext: "⌘G", findPrev: "⌘⇧G", prevCommand: "⌘↑", nextCommand: "⌘↓", selectOutput: "⌘⇧A",
         splitRight: "⌘D", splitDown: "⌘⇧D", nextPane: "⌘]", prevPane: "⌘[", zoomPane: "⌘⇧↩",
         focusLeft: "⌘⌥←", focusRight: "⌘⌥→", focusUp: "⌘⌥↑", focusDown: "⌘⌥↓" }
     : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
         newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp",
-        find: "Ctrl⇧F",
+        find: "Ctrl⇧F", prevCommand: "Ctrl⇧↑", nextCommand: "Ctrl⇧↓", selectOutput: "Ctrl⇧A",
         splitRight: "Ctrl⇧O", splitDown: "Ctrl⇧E", nextPane: "Ctrl⇧]", prevPane: "Ctrl⇧[", zoomPane: "Ctrl⇧↩",
         focusLeft: "Ctrl⌥←", focusRight: "Ctrl⌥→", focusUp: "Ctrl⌥↑", focusDown: "Ctrl⌥↓" };
   document.querySelectorAll("kbd[data-chord]").forEach((k) => (k.textContent = CHORDS[k.dataset.chord]));
@@ -637,9 +661,12 @@
     if (!shifted && /^Digit[1-9]$/.test(c)) return "tab" + c.slice(5);
     if (!shifted && c === "BracketRight") return "nextPane";
     if (!shifted && c === "BracketLeft") return "prevPane";
+    if (!shifted && k === "ArrowUp") return "prevCommand";
+    if (!shifted && k === "ArrowDown") return "nextCommand";
     if (shifted) {
       if (k === "d") return "splitDown";
       if (k === "g") return "findPrev";
+      if (k === "a") return "selectOutput";
       if (c === "BracketRight") return "nextTab";
       if (c === "BracketLeft") return "prevTab";
       if (k === "p") return "palette";
@@ -658,6 +685,7 @@
       case "n": return "newWindow";
       case "w": return "close";
       case "f": return "find";
+      case "a": return isMac ? null : "selectOutput";
       case "g": return isMac ? "findNext" : null;
       case "d": return isMac ? "splitRight" : null;
       case "o": return isMac ? null : "splitRight";
@@ -701,6 +729,8 @@
   const PALETTE_ACTIONS = [
     ["New tab", "newTab"], ["New window", "newWindow"], ["Close", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
     ["Find…", "find"],
+    ["Copy last command's output", "copyOutput"], ["Select command output", "selectOutput"],
+    ["Previous command", "prevCommand"], ["Next command", "nextCommand"],
     ["Split right", "splitRight"], ["Split down", "splitDown"],
     ["Next pane", "nextPane", null, true], ["Previous pane", "prevPane", null, true], ["Zoom pane", "zoomPane", null, true],
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],

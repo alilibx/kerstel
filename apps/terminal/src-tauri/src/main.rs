@@ -46,12 +46,24 @@ fn home_dir() -> String {
 
 #[tauri::command]
 fn clipboard_read() -> Result<String, String> {
-    arboard::Clipboard::new().and_then(|mut c| c.get_text()).map_err(|e| e.to_string())
+    with_clipboard(|c| c.get_text())
 }
 
 #[tauri::command]
 fn clipboard_write(text: String) -> Result<(), String> {
-    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
+    with_clipboard(|c| c.set_text(text))
+}
+
+/// One clipboard for the life of the app. On Linux (X11) the app itself serves
+/// what it copied, so the copy would vanish with a clipboard dropped at once,
+/// unless a clipboard manager happens to take it over.
+fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, String> {
+    static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+    let mut slot = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    f(slot.as_mut().expect("set above")).map_err(|e| e.to_string())
 }
 
 /// Opens another window with the same look as the first, the size of `from` and
