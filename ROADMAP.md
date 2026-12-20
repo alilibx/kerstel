@@ -66,7 +66,22 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [x] Environments (dev, staging, prod): one value per environment where a key needs it, picked by where the code runs, with `init` keeping `.env.production` and similar files instead of collapsing them ([#19](https://github.com/alilibx/kerstel/issues/19))
 - [x] A docs page on working with coding agents, and a note on Kerstel that `kerstel init` offers to add to a project's `AGENTS.md` or `CLAUDE.md`
 
-## 0.7.0: machines
+## 0.7.0: tabs, splits and windows in Kerstel Terminal
+
+- [ ] Tabs: open one in the current folder, switch with ⌘1–9, reorder and rename ([#145](https://github.com/alilibx/kerstel/issues/145))
+- [ ] More than one window, and the app's own menus on macOS ([#146](https://github.com/alilibx/kerstel/issues/146))
+- [ ] Split panes, with focus, resize and zoom from the keyboard ([#147](https://github.com/alilibx/kerstel/issues/147))
+- [ ] Find in scrollback ([#148](https://github.com/alilibx/kerstel/issues/148))
+- [ ] Clickable links and file paths ([#149](https://github.com/alilibx/kerstel/issues/149))
+- [ ] Jump between commands, and copy a command's output ([#150](https://github.com/alilibx/kerstel/issues/150))
+- [ ] Ask before closing a tab, pane or window while a program is running ([#151](https://github.com/alilibx/kerstel/issues/151))
+- [ ] A notification when a long command finishes while you're looking elsewhere ([#152](https://github.com/alilibx/kerstel/issues/152))
+- [ ] Reopen windows, tabs and their folders on relaunch, never their scrollback ([#153](https://github.com/alilibx/kerstel/issues/153))
+- [ ] Drop a file on the terminal to paste its path ([#154](https://github.com/alilibx/kerstel/issues/154))
+- [ ] Settings: font, a light theme that follows the system, and Option as Meta ([#155](https://github.com/alilibx/kerstel/issues/155))
+- [ ] A quick terminal on a global shortcut you choose ([#156](https://github.com/alilibx/kerstel/issues/156))
+
+## 0.8.0: machines
 
 - [ ] Machines: give a server, a CI runner, or an agent's sandbox only one project's secrets in one environment, read-only unless granted write, optionally until an end time, enforced by encryption ([#133](https://github.com/alilibx/kerstel/issues/133))
 

@@ -1,7 +1,7 @@
 # Environments and machines
 
 - **Status:** draft for review, 2026-12-20
-- **Release:** environments in 0.6.0 (parts A and B, §12), machines in 0.7.0 (part C)
+- **Release:** environments in 0.6.0 (parts A and B, §12), machines in 0.8.0 (part C)
 - **Issues:** [#19](https://github.com/alilibx/kerstel/issues/19) environments, [#133](https://github.com/alilibx/kerstel/issues/133) machines
 - **Builds on:** the product spec (`2026-09-17-kerstel-secrets-manager-design.md`, §3 threat model, §5 vault, §6 resolution), the [sync spec](2026-11-08-sync-between-devices-design.md) (§4 what the server sees, §5 keys, §6 records, §7 devices), and the [deploy hosts spec](2026-09-21-deploy-hosts-and-script-wiring-design.md) (§4 the launcher)
 - **Must leave room for:** shared vaults (#20), which add other people. The signed access list (§7) is the piece #20 extends.
@@ -286,7 +286,7 @@ Every removal ends with what Kerstel can't do: `prod-1 could read 12 keys in mya
 
 ## 13. Open questions
 
-1. **Placement.** Settled, 2026-12-20: environments and sliced sync (A, B) in 0.6.0, machines (C) in 0.7.0, both ahead of access gating, which stays in Next. #20 stays in Later.
+1. **Placement.** Settled, 2026-12-20: environments and sliced sync (A, B) in 0.6.0, machines (C) in 0.7.0, both ahead of access gating, which stays in Next. #20 stays in Later. Later on 2026-12-20, machines moved to 0.8.0 so that Kerstel Terminal's tabs, splits and windows ([terminal sessions spec](2026-12-20-terminal-sessions-design.md)) ship first as 0.7.0.
 2. **Machines with no disk.** CI runners and fresh containers would need to join on every start. One option: `ks machine add ci --identity` prints a long-lived machine identity as one value, its private keys plus the vault and server, for the host's secret store. `kerstel run` and `exec` would use it from `KERSTEL_MACHINE` without writing a vault, pulling the granted slices into memory. It is powerful and dangerous (a leaked value is a leaked machine), so it should be its own design.
 3. **Hosts that can't run Kerstel.** `ks export --env prod --format dotenv` for a host's own secret store. It is simple, but it prints values, so it belongs with presence (#16).
 4. **Seeing what a machine read.** The audit log stays on each device, so your devices can't see what prod-1 resolved. A machine could push a sealed audit summary to the owners. Left for later.
