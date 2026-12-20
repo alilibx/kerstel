@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { agentNotesFilesFrom, withoutAgentNotes } from "../init/agent-notes";
 import { isKerstelLauncher, launcherPath } from "../init/launcher";
 import { listBackups, readBackup, readBackupVault, type BackupVaultValue } from "../init/backup";
 import { collectKeys, type LoadedEnvFile } from "../init/collect";
@@ -257,6 +258,8 @@ export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
   // scope, after all its checkouts are restored. Insertion order is row order.
   const restoredByScope = new Map<string, Map<string, string>[]>();
   const registeredScopes = new Set<string>();
+  // A monorepo's note sits at its root, above every package: found once, from the first package.
+  const agentNotesSeen = new Set<string>();
 
   for (const project of projects) {
     registeredScopes.add(project.name);
@@ -341,6 +344,22 @@ export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
           diffAfter: restored.contents,
         });
       }
+    }
+
+    // The note `init` added for coding agents tells them to use Kerstel, which is going.
+    for (const path of agentNotesFilesFrom(root)) {
+      if (agentNotesSeen.has(path)) continue;
+      agentNotesSeen.add(path);
+      const source = readFileSync(path, "utf8");
+      const without = withoutAgentNotes(source);
+      if (!without.changed) continue;
+      plan.files.push({
+        path,
+        label: `${project.name}: ${relative(root, path)}`,
+        after: without.contents,
+        diffBefore: source,
+        diffAfter: without.contents,
+      });
     }
 
     const scopeRestored = restoredByScope.get(project.name) ?? [];

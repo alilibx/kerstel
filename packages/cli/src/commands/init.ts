@@ -22,6 +22,7 @@ import {
 } from "../init/prompts";
 import { findShadowedBinaries, shadowedBinaryMessage } from "../init/shadow";
 import { LAUNCHER_DIR, LAUNCHER_RELATIVE_PATH, planLauncher } from "../init/launcher";
+import { planAgentNotes } from "../init/agent-notes";
 import { GITIGNORE_NOTE, renderDiff, skipReasonText, wirePackageJson } from "../init/wiring";
 import { bold, dim, fail, info, ok, yellow } from "../output";
 import { expandedNames } from "../expansions";
@@ -755,6 +756,48 @@ async function planGitignores(
   });
 }
 
+interface AgentNotesChange {
+  path: string;
+  label: string;
+  before: string;
+  after: string;
+  /** For the change summary: 1 the note is added, 2 an older note is brought up to date. */
+  count: 1 | 2;
+}
+
+/**
+ * Asked before anything is written, like the .gitignore question; written
+ * during apply. Offers the note for coding agents in the project's (or the
+ * monorepo root's) AGENTS.md, or CLAUDE.md when only that exists, default
+ * yes. A project with neither file is not asked: init never adds a file for
+ * agents nobody asked for. A note from an older Kerstel is brought up to
+ * date without asking: it is Kerstel's own text, like the launcher.
+ */
+async function planAgentNotesChange(root: string, label: string, prompter: Prompter): Promise<AgentNotesChange | null> {
+  const plan = planAgentNotes(root);
+  if (plan === null || plan.kind === "current") return null;
+  const shown = labelled(label, plan.file);
+  if (plan.kind === "outdated") return { path: plan.path, label: shown, before: plan.before, after: plan.after, count: 2 };
+
+  console.log("");
+  const answer = await prompter.select(
+    `Add a note on Kerstel to ${plan.file}, so coding agents run code through it and never print a secret?`,
+    [
+      { value: "add", label: `Yes, add it to ${plan.file}`, hint: "One short section between marker lines. Uninstall takes it out" },
+      { value: "skip", label: `No, leave ${plan.file} as it is` },
+    ],
+    "add",
+  );
+  if (answer === "skip") return null;
+  return { path: plan.path, label: shown, before: plan.before, after: plan.after, count: 1 };
+}
+
+function agentNotesDone(change: AgentNotesChange): string {
+  return change.count === 2
+    ? `Brought the note on Kerstel in ${change.label} up to date.`
+    : `Added a note on Kerstel for coding agents to ${change.label}.`;
+}
+
 /**
  * The closing report when the self-check fails.
  *
@@ -1286,8 +1329,18 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
       };
     });
 
+    const agentsRoot = workspace?.root ?? runs[0]!.detected.root;
+    const agentsLabel = workspace ? "(root)" : "";
+
     if (plans.every((plan) => plan.nothingToDo)) {
       for (const plan of plans) reportNothingToDo(plan, ctx?.vault ?? null);
+      // A project set up before init offered the note gets it on a re-run.
+      // Asking is the approval here: there is no other change to apply.
+      const notes = options.dryRun ? null : await planAgentNotesChange(agentsRoot, agentsLabel, prompter);
+      if (notes) {
+        writeFileSync(notes.path, notes.after);
+        ok(agentNotesDone(notes));
+      }
       return 0;
     }
 
@@ -1315,6 +1368,9 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
             .flatMap((file) => file.keys.map((key) => `${relative(base, file.path)}: ${key}`)),
         ], prompter);
 
+    // --- The note for coding agents: asked now, written during apply ---------
+    const agentNotes = options.dryRun ? null : await planAgentNotesChange(agentsRoot, agentsLabel, prompter);
+
     // --- What will change -------------------------------------------------------
     step(
       "Here's what will change:",
@@ -1341,6 +1397,7 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
             : []),
         ]),
         ...gitignores.map((g) => ({ label: labelled(g.label, ".gitignore"), kind: "gitignore" as const, count: g.count })),
+        ...(agentNotes ? [{ label: agentNotes.label, kind: "agents" as const, count: agentNotes.count }] : []),
       ]),
     );
 
@@ -1366,6 +1423,8 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
         }
       }
       for (const g of gitignores) console.log(renderDiff(labelled(g.label, ".gitignore"), g.before, g.after));
+      // Kerstel's own text, not a secret: shown in full.
+      if (agentNotes) console.log(renderDiff(agentNotes.label, agentNotes.before, agentNotes.after));
     };
 
     // --dry-run stops here, before the first write.
@@ -1425,6 +1484,11 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
     for (const g of gitignores.filter((g) => !runs.some((run) => run.detected.root === g.root))) {
       await withSpinner(`Updating ${labelled(g.label, ".gitignore")}`, `Updated ${labelled(g.label, ".gitignore")}`, async () =>
         writeFileSync(g.path, g.after),
+      );
+    }
+    if (agentNotes) {
+      await withSpinner(`Updating ${agentNotes.label}`, agentNotesDone(agentNotes), async () =>
+        writeFileSync(agentNotes.path, agentNotes.after),
       );
     }
 

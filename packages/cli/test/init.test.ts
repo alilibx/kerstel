@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { launcherSource } from "../src/init/launcher";
+import { withAgentNotes } from "../src/init/agent-notes";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1526,4 +1527,76 @@ test("a re-run writes out the key of an existing shorthand that a newer line exp
   expect(env).toContain("OPENAI_KEY=${OPENAI_API_KEY}\n");
   // A kerstel:// line already names its key, so it stays as it is.
   expect(env).toContain("LEGACY=kerstel://demo-app/LEGACY\n");
+});
+
+// --- The note for coding agents (docs/superpowers/specs/2026-09-17-kerstel-secrets-manager-design.md §8) ---
+
+const AGENT_RULES = "# Rules\n\nWrite tests first.\n";
+
+test("init adds the note for coding agents to an existing AGENTS.md, and a re-run asks nothing", async () => {
+  isolateEnv({ prefix: "init-agents" });
+  await bootLocalDaemon();
+  const root = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n", "AGENTS.md": AGENT_RULES });
+
+  const first = new ScriptedPrompter(["each", "project", "accept", "add", "apply"]);
+  expect((await initQuietly(root, [], first)).code).toBe(0);
+  expect(first.asked.some((q) => q.includes("Add a note on Kerstel to AGENTS.md"))).toBe(true);
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(withAgentNotes(AGENT_RULES));
+
+  const second = new ScriptedPrompter([]);
+  expect((await initQuietly(root, [], second)).code).toBe(0);
+  expect(second.asked).toEqual([]);
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(withAgentNotes(AGENT_RULES));
+});
+
+test("answering no leaves AGENTS.md as it was", async () => {
+  isolateEnv({ prefix: "init-agents-no" });
+  await bootLocalDaemon();
+  const root = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n", "AGENTS.md": AGENT_RULES });
+
+  expect((await initQuietly(root, [], new ScriptedPrompter(["each", "project", "accept", "skip", "apply"]))).code).toBe(0);
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(AGENT_RULES);
+});
+
+test("--yes adds the note to an existing CLAUDE.md, and never creates an agent file", async () => {
+  isolateEnv({ prefix: "init-agents-yes" });
+  await bootLocalDaemon();
+  const withClaude = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n", "CLAUDE.md": AGENT_RULES });
+  expect((await initQuietly(withClaude, ["--yes"], new DefaultsPrompter())).code).toBe(0);
+  expect(readFileSync(join(withClaude, "CLAUDE.md"), "utf8")).toBe(withAgentNotes(AGENT_RULES));
+
+  const without = makeProject({ "package.json": API_PACKAGE("@acme/other"), ".env": "OTHER_TOKEN=agents-value\n" });
+  expect((await initQuietly(without, ["--yes"], new DefaultsPrompter())).code).toBe(0);
+  expect(existsSync(join(without, "AGENTS.md"))).toBe(false);
+  expect(existsSync(join(without, "CLAUDE.md"))).toBe(false);
+});
+
+test("--dry-run neither asks about nor writes the note", async () => {
+  isolateEnv({ prefix: "init-agents-dry" });
+  const root = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n", "AGENTS.md": AGENT_RULES });
+  const prompter = new ScriptedPrompter(["each", "project", "accept"]);
+  expect((await initQuietly(root, ["--dry-run"], prompter)).code).toBe(0);
+  expect(prompter.asked.some((q) => q.includes("AGENTS.md"))).toBe(false);
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(AGENT_RULES);
+});
+
+test("a project set up before the note existed is offered it on a re-run, and uninstall takes it out", async () => {
+  isolateEnv({ prefix: "init-agents-later" });
+  await bootLocalDaemon();
+  const root = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n" });
+  expect((await initQuietly(root, [], new ScriptedPrompter(["each", "project", "accept", "apply"]))).code).toBe(0);
+
+  writeFileSync(join(root, "CLAUDE.md"), AGENT_RULES);
+  const again = new ScriptedPrompter(["add"]);
+  const { code, out } = await initQuietly(root, [], again);
+  expect(code).toBe(0);
+  expect(out).toContain("Added a note on Kerstel for coding agents to CLAUDE.md.");
+  expect(readFileSync(join(root, "CLAUDE.md"), "utf8")).toBe(withAgentNotes(AGENT_RULES));
+
+  const { key } = await loadOrCreateDataKey();
+  const plan = await openTestVault((vault) => planUninstall(vault, key));
+  // realpath: the vault stores canonical roots, and macOS tmpdir is a symlink.
+  const file = plan.files.find((entry) => entry.path === join(realpathSync(root), "CLAUDE.md"));
+  expect(file?.label).toBe("demo-app: CLAUDE.md");
+  expect(file?.after).toBe(AGENT_RULES);
 });

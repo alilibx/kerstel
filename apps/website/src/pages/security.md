@@ -28,6 +28,8 @@ So Kerstel is worth having for a specific, common class of leak, and not for oth
 
 That is the level Kerstel ships today. The [roadmap](/roadmap) calls the next level access gating: the daemon already sees which process asks for which key, and the plan is an approval prompt for one it does not recognise.
 
+If you work with a coding agent, [Coding agents](/docs/coding-agents) covers what it can reach today, the note `kerstel init` adds to `AGENTS.md` or `CLAUDE.md`, and how to give it a new secret without pasting the value into the chat.
+
 ## What is protected
 
 No plaintext secret sits in a project file. Your `.env`, `.env.local`, and their variants hold references of the form `ks:<scope>` or `ks:<scope>/<KEY>`. Reading a file, grepping the repo, committing by mistake, or syncing the folder to a backup service yields references and nothing else.

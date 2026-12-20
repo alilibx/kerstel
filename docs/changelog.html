@@ -55,8 +55,12 @@
 <span class="release-date release-unreleased">In development</span>
 </div>
 <details class="release-details">
-<summary><span class="release-count">1 change</span></summary>
+<summary><span class="release-count">3 changes</span></summary>
 <div class="release-body">
+<section class="change-group change-added"><h3 class="change-type">Added</h3><ul>
+<li>A <a href="https://kerstel.dev/docs/coding-agents">Coding agents</a> page in the docs. It covers what an agent working in your terminal can reach today, how to give it a new secret without pasting the value into the chat, and how to keep the tokens an agent&#39;s own tools use, such as an MCP server&#39;s, in the vault instead of in a config file.</li>
+<li><code>kerstel init</code> offers to add a short note on Kerstel to the project&#39;s <code>AGENTS.md</code> or <code>CLAUDE.md</code>, when it has one. The note tells coding agents to run code through Kerstel, never to print a value, and to ask you to store a new secret rather than take it in the chat. <code>--yes</code> adds it, no file is ever created for it, a re-run brings it up to date, and <code>kerstel uninstall</code> takes it out. It is advice: an agent that ignores it can still reveal a value.</li>
+</ul></section>
 <section class="change-group change-fixed"><h3 class="change-type">Fixed</h3><ul>
 <li><code>kerstel sync setup &lt;url&gt; --pin &lt;pin&gt;</code> with a pin that starts with <code>-</code> and is missing its <code>sha256/</code> prefix now says it is not a certificate pin, instead of printing the usage line.</li>
 </ul></section>
