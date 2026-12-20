@@ -72,11 +72,21 @@ afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
+/**
+ * An in-process server. These tests cover sync format 1, which every vault
+ * created before format 2 still uses, so by default the server says it
+ * speaks only format 1, as a kerstel-server before 0.6 does, and setup
+ * creates a format-1 vault. Format 2 has its own tests (sync-v2.test.ts).
+ */
 function server() {
   const clock = { t: Date.now() };
   const db = openDatabase(":memory:");
   const app = createApp({ db, version: "test", now: () => clock.t });
-  const fetch: Fetch = (request) => app.fetch(request, "127.0.0.1");
+  const fetch: Fetch = async (request) => {
+    const response = await app.fetch(request, "127.0.0.1");
+    if (!new URL(request.url).pathname.endsWith("/v1/health") || !response.ok) return response;
+    return Response.json({ ...((await response.json()) as object), formats: [1] });
+  };
   return { app, clock, fetch, db };
 }
 
@@ -163,7 +173,7 @@ async function addSecond(a: Device, b: Device, s: Server): Promise<void> {
     now: () => (s.clock.t += 1),
   }).keys();
   const syncKey = openSyncKey(sealed.sealedKey, keys.enc, { vaultId: config.vaultId, deviceId, epoch: sealed.epoch });
-  b.with((v) => saveSync(v, b.key, { servers: [SERVER], pin: null, vaultId: config.vaultId, deviceId, epoch: sealed.epoch, syncKey, keys, head: 0 }));
+  b.with((v) => saveSync(v, b.key, { servers: [SERVER], pin: null, vaultId: config.vaultId, deviceId, epoch: sealed.epoch, syncKey, keys, head: 0, v2: null }));
 }
 
 /** `s`, except that nothing answers at DOWN; `tried` lists the origin of every request. */

@@ -13,9 +13,16 @@ import {
   type PullResponse,
   type PushBody,
   type PushResponse,
+  type DirectoryOut,
+  type KeysResponse,
   type RotateBody,
+  type RotateBodyV2,
+  type SliceInput,
 } from "../../../server/src/protocol";
+import type { SignedAccessList } from "../../../server/src/access-list";
 import { cliName } from "../ui/cli-name";
+import { VERSION } from "../version";
+import { SYNC_FORMAT } from "./format2";
 
 /**
  * A signed client for `kerstel-server`. Sync spec §9.2. Every request to a
@@ -376,6 +383,10 @@ export function syncClient(options: ClientOptions) {
     return server.send((url, doFetch) => {
       const headers = {
         ...signRequest(options.sign, options.deviceId, method, `${PROTOCOL_PREFIX}${path}`, raw ?? new Uint8Array(), now()),
+        // Plan decision 1: the server keeps both for each device, and lets a
+        // vault move to format 2 only once every device speaks it.
+        [HEADERS.version]: VERSION,
+        [HEADERS.syncFormat]: String(SYNC_FORMAT),
         ...extra,
       };
       return send<T>(doFetch, url, method, path, raw, headers);
@@ -402,11 +413,29 @@ export function syncClient(options: ClientOptions) {
     keys() {
       return call<{ epoch: number; sealedKey: string }>("GET", `${vault}/keys`);
     },
+    /** Format 2: the directory key and every slice key sealed to this device. */
+    keysV2() {
+      return call<KeysResponse>("GET", `${vault}/keys`);
+    },
+    /** Format 2: new slices, made under the directory key of `keyEpoch`. */
+    createSlices(keyEpoch: number, slices: SliceInput[]) {
+      return call<{ slices: { id: string; epoch: number }[] }>("POST", `${vault}/slices`, { keyEpoch, slices });
+    },
+    accessLists(since: number) {
+      return call<{ versions: SignedAccessList[] }>("GET", `${vault}/access-lists?since=${since}`);
+    },
+    readDirectory() {
+      return call<DirectoryOut>("GET", `${vault}/directory`);
+    },
+    writeDirectory(baseRev: number, blob: string) {
+      return call<{ rev: number }>("PUT", `${vault}/directory`, { baseRev, blob });
+    },
     devices() {
       return call<{ devices: DeviceOut[] }>("GET", `${vault}/devices`);
     },
-    removeSelf() {
-      return call<void>("DELETE", `${vault}/devices/${options.deviceId}`);
+    /** Format 2 sends the access list without this device, signed by it. */
+    removeSelf(accessList?: SignedAccessList) {
+      return call<void>("DELETE", `${vault}/devices/${options.deviceId}`, accessList ? { accessList } : undefined);
     },
     deleteVault() {
       return call<void>("DELETE", vault);
@@ -414,7 +443,7 @@ export function syncClient(options: ClientOptions) {
     addDevice(body: AddDeviceBody) {
       return call<DeviceOut>("POST", `${vault}/devices`, body);
     },
-    rotate(body: RotateBody) {
+    rotate(body: RotateBody | RotateBodyV2) {
       return call<{ epoch: number; head: number }>("POST", `${vault}/epochs`, body);
     },
     openPairing(pairingId: string) {

@@ -327,11 +327,18 @@ export function openPairingAnswer(secret: Buffer, sealed: string): PairingAnswer
  * Spec §7.1: HMAC(pairing secret, "kerstel pairing-confirm v1" ‖ vault ‖
  * new device ‖ epoch ‖ sealed key). The device that confirms the pairing
  * makes it; the new device checks it before trusting the key, so a key the
- * server sealed itself is refused.
+ * server sealed itself is refused. Format 2 (plan decision 13) adds the hash
+ * of the access list version that adds the new device, under "v2", so the
+ * new device starts from the list the other device vouched for.
  */
-export function pairingConfirmation(secret: Buffer, c: { vaultId: string; deviceId: string; epoch: number; sealedKey: string }): string {
-  return createHmac("sha256", secret)
-    .update(concat("kerstel pairing-confirm v1\0", c.vaultId, "\0", c.deviceId, "\0", c.epoch, "\0", c.sealedKey))
-    .digest()
-    .toString("base64url");
+export function pairingConfirmation(
+  secret: Buffer,
+  c: { vaultId: string; deviceId: string; epoch: number; sealedKey: string; accessListHash?: string },
+): string {
+  const fields = concat("\0", c.vaultId, "\0", c.deviceId, "\0", c.epoch, "\0", c.sealedKey);
+  const message =
+    c.accessListHash === undefined
+      ? concat("kerstel pairing-confirm v1", fields)
+      : concat("kerstel pairing-confirm v2", fields, "\0", c.accessListHash);
+  return createHmac("sha256", secret).update(message).digest().toString("base64url");
 }

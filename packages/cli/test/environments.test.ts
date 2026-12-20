@@ -211,7 +211,7 @@ test("reads and writes are audited with their environment", () => {
 test("a synced vault refuses environments until they sync", () => {
   const v = memVault();
   v.setMeta(SYNC_VAULT_META, "vault-id");
-  expect(() => v.addEnvironment("prod")).toThrow(/don't sync yet/);
+  expect(() => v.addEnvironment("prod")).toThrow(/sync upgrade/);
   expect(v.listEnvironments()).toEqual([]);
 });
 
@@ -406,14 +406,6 @@ test("run fails on a key with no value in the chosen environment", async () => {
   } finally {
     delete process.env.K;
   }
-});
-
-test("sync setup refuses a vault with environments", async () => {
-  isolateEnv({ prefix: "envs" });
-  await cli(["env", "add", "prod"]);
-  const result = await cli(["sync", "setup", "http://127.0.0.1:9", "--yes"]);
-  expect(result.code).toBe(1);
-  expect(result.out).toContain("environments don't sync yet");
 });
 
 test("with no dev and nothing picking, shared keys still read and per-environment ones say what to do", () => {

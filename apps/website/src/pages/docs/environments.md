@@ -71,9 +71,19 @@ kerstel env rm staging --force    # removes them; they're kept in an encrypted b
 kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment's value
 ```
 
+## Sync
+
+Environments sync between your devices with the rest of the vault: the list of environments, and each value in its own environment. Each project's values in each environment are encrypted under their own key, every value is signed by the device that wrote it, and each device checks those signatures against the vault's list of devices, so a server can't slip in a value of its own. An environment removed on one device goes on the others with its values, which each device backs up first under `~/.kerstel/backups/_sync/`. A device that has changed a value in it and not synced yet keeps the environment, and brings it back for the others. See [Sync](/docs/sync).
+
+A vault you started syncing before environments uses the older sync format, which can't carry them. On such a vault, `kerstel env add` and `kerstel init` say so. To move it to the new format:
+
+1. Update `kerstel-server`, then Kerstel on every device, and run `kerstel sync` once on each.
+2. On any one device, run `kerstel sync upgrade`.
+
+The upgrade is one request. It refuses while a device still runs an older Kerstel, and names it. A device that hasn't run `kerstel sync` since its update counts as older until it does. Every device that joins the vault later gets the new format.
+
 ## What doesn't work with environments yet
 
-- **Sync.** Environments don't sync between your devices yet. A vault that syncs refuses `kerstel env add`, and `kerstel sync setup` and `sync join` refuse a vault with environments. They will sync in a later release.
 - **`move`.** `kerstel move` skips a key with a value per environment, and says so.
 
 `kerstel uninstall` puts each environment's value back in its own file: the `prod` value in `.env.production`, the `dev` value in `.env` and `.env.local`. A file you renamed during `init` gets the environment you chose for it. It lists any value no file takes, such as a `staging` value with no `.env.staging`, so you can save it before you uninstall.

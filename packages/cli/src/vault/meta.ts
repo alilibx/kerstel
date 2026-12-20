@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { cliName } from "../ui/cli-name";
 import { decrypt, encrypt } from "./crypto";
 import { keyFilePath } from "./keychain/file";
-import { SYNC_VAULT_META } from "./store";
+import { SYNC_FORMAT_META, SYNC_VAULT_META } from "./store";
 
 /** Which credential store minted the data key this vault is encrypted with. */
 export const META_KEYCHAIN_BACKEND = "keychain_backend";
@@ -78,15 +78,18 @@ export function readStoredReferences(file: string): Set<string> {
 }
 
 /**
- * Whether the vault syncs, read without the key, so `init --dry-run` can say
- * that environments are refused on it. False for a vault that does not exist.
+ * Whether the vault syncs in the older format, which refuses environments,
+ * read without the key, so `init --dry-run` can say so. False for a vault
+ * that does not exist, or one that syncs in format 2.
  */
 export function readVaultSyncs(file: string): boolean {
   if (!existsSync(file)) return false;
   let db: Database | null = null;
   try {
     db = new Database(file, { readonly: true });
-    return db.query("SELECT 1 FROM vault_meta WHERE key = ?").get(SYNC_VAULT_META) !== null;
+    if (db.query("SELECT 1 FROM vault_meta WHERE key = ?").get(SYNC_VAULT_META) === null) return false;
+    // A vault in sync format 2 carries environments.
+    return db.query<{ value: string }, [string]>("SELECT value FROM vault_meta WHERE key = ?").get(SYNC_FORMAT_META)?.value !== "2";
   } catch {
     return false;
   } finally {

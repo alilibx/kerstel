@@ -54,7 +54,7 @@ import {
   scopeCollisionMessage,
   scopeShareMessage,
 } from "../vault/projects";
-import type { Vault } from "../vault/store";
+import { SYNC_FORMAT_META, type Vault } from "../vault/store";
 
 /**
  * Spec §8's setup wizard, presented as spec §5 of the CLI-look design:
@@ -1347,7 +1347,7 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
     const environmentPlan = await planEnvironments(
       runs,
       ctx
-        ? { environments: ctx.vault.listEnvironments(), syncs: ctx.vault.sync.enabled() }
+        ? { environments: ctx.vault.listEnvironments(), syncs: ctx.vault.sync.enabled() && ctx.vault.getMeta(SYNC_FORMAT_META) !== "2" }
         : { environments: readEnvironmentFacts(vaultPath(), null).environments, syncs: readVaultSyncs(vaultPath()) },
       { noEnvironments: options.noEnvironments },
       prompter,

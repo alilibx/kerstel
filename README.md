@@ -146,7 +146,7 @@ printf %s "$PROD_URL" | ks set my-app/DATABASE_URL --env prod --per-env
 ks run --env prod -- node scripts/migrate.js
 ```
 
-Environments don't sync between devices yet. See [Environments](https://kerstel.dev/docs/environments).
+Environments sync between your devices with the rest of the vault. A vault that syncs from before environments needs `kerstel sync upgrade` once. See [Environments](https://kerstel.dev/docs/environments).
 
 ### Joining a project that already uses Kerstel
 

@@ -94,8 +94,8 @@ export async function planEnvironments(
   if (facts.syncs) {
     console.log(
       yellow(
-        `!  ${differing}, but this vault syncs, and environments don't sync yet. ` +
-          "Kerstel keeps one value per key, the highest-precedence file's, as it did before environments.",
+        `!  ${differing}, but this vault syncs in the older sync format, which can't carry environments. ` +
+          `Kerstel keeps one value per key, the highest-precedence file's. To keep a value per environment, run ${cliName()} sync upgrade, then ${cliName()} init again.`,
       ),
     );
     return null;

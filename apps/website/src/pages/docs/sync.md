@@ -317,6 +317,8 @@ kerstel: 1 sync conflict. Run `ks sync` to choose which value stays.
 
 `kerstel sync` in a terminal asks about each conflict, naming the other device and the time of its change. It shows each value only as its length. `--reveal` shows both values. `kerstel sync --keep local` or `--keep remote` settles every conflict in a script. The value that loses goes to an encrypted backup under `~/.kerstel/backups/_sync/`. So does any value a pull replaces or deletes.
 
+In a vault that syncs environments, a value the server no longer holds is a conflict too, with the other side a deletion: records are signed, but nothing can vouch for one that's missing, so Kerstel asks instead of deleting the value here. Choose `remote` if the key really was removed on another device.
+
 ## Remove a device
 
 ```bash

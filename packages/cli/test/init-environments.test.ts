@@ -239,7 +239,7 @@ test("a synced vault keeps one value per key and says why", async () => {
 
   const { out, result } = await captureLog(() => runInit(options(root, ["--yes"]), new DefaultsPrompter()));
   expect(result).toBe(0);
-  expect(out).toContain("environments don't sync yet");
+  expect(out).toContain("can't carry environments");
   await withVault((vault) => {
     expect(vault.listEnvironments()).toEqual([]);
     expect(vault.getSecret(REF)).toBe("postgres://app:prod-secret-pw@db/app");
