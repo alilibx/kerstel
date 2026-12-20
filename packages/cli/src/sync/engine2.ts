@@ -15,7 +15,7 @@ import type { RecordOut, SliceInput } from "../../../server/src/protocol";
 import { backupTimestamp, createBackup, type BackupVaultValue } from "../init/backup";
 import { cliName } from "../ui/cli-name";
 import type { SyncKey } from "../vault/store";
-import { generateSyncKey, openSyncKey, sealName, sealSyncKey, verifiedName } from "./crypto";
+import { generateSyncKey, openPayload, openSyncKey, recordId, sealName, sealSyncKey, verifiedName, type Payload } from "./crypto";
 import {
   generateKey,
   mergeEnvironments,
@@ -32,6 +32,7 @@ import {
   signatureHolds,
   sliceIdOf,
   sliceName,
+  SYNC_FORMAT,
   type PayloadV2,
 } from "./format2";
 import { SyncHttpError } from "./http";
@@ -761,4 +762,150 @@ export async function joinedAccessList(
     rememberSigners(v2, trusted.list);
   }
   return { accessList: v2.accessList, signers: v2.signers };
+}
+
+// ---- The upgrade from format 1 ---------------------------------------------------------------------
+
+/** Devices on a Kerstel that can't read format 2 yet, by name: the upgrade waits for them. */
+export async function outdatedDevices(ctx: SyncContext): Promise<string[]> {
+  const { devices } = await ctx.client.devices();
+  return devices
+    .filter((d) => (d.syncFormat ?? 1) < SYNC_FORMAT)
+    .map((d) => verifiedName(ctx.config.syncKey, ctx.config.vaultId, d)?.name ?? "a device whose name can't be read");
+}
+
+/**
+ * Spec §11: moves a format-1 vault to format 2 in one rotation request: a
+ * slice per scope (`scope:*`, since format 1 has only shared values), a new
+ * directory key, every live record re-signed by this device, and access list
+ * version 1 naming every device as an owner. The server refuses it while any
+ * device still speaks only format 1 (409 `devices_outdated`). Retried after a
+ * pull when another device moved the vault meanwhile.
+ */
+export async function upgradeVault(ctx: SyncContext, report: SyncReport, pullV1: (ctx: SyncContext, report: SyncReport) => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await upgradeOnce(ctx, report, pullV1);
+      return;
+    } catch (error) {
+      const moved = error instanceof SyncHttpError && (error.code === "vault_moved" || error.code === "epoch_mismatch");
+      if (!moved || attempt >= ATTEMPTS) throw error;
+    }
+  }
+}
+
+async function upgradeOnce(ctx: SyncContext, report: SyncReport, pullV1: (ctx: SyncContext, report: SyncReport) => Promise<void>): Promise<void> {
+  if (ctx.config.v2) return;
+  await pullV1(ctx, report);
+  if (ctx.vault.sync.rows().some((r) => r.conflict !== null)) {
+    throw new Error(`Settle the open sync conflicts first: run ${cliName()} sync.`);
+  }
+  const { vaultId, deviceId, syncKey: oldKey, epoch: oldEpoch } = ctx.config;
+
+  const live = new Map<string, Payload>();
+  let base: number | null = null;
+  let since = 0;
+  for (;;) {
+    const page = await ctx.client.pull(since, true);
+    if (page.epoch !== oldEpoch) throw new SyncHttpError(409, "epoch_mismatch", "Another device replaced the sync key meanwhile.");
+    base ??= page.head;
+    for (const record of page.records) {
+      if (record.blob === null) {
+        live.delete(record.id);
+        continue;
+      }
+      const payload = openPayload(oldKey, record.blob, { vaultId, recordId: record.id, epoch: oldEpoch });
+      if (recordId(oldKey, payload.scope, payload.key) !== record.id) {
+        throw new Error("A sync record's name does not match its ID. Another device may be misbehaving.");
+      }
+      if (payload.deleted) live.delete(record.id);
+      else live.set(record.id, payload);
+    }
+    since = page.records.at(-1)?.rev ?? since;
+    if (!page.more) break;
+  }
+  if (base !== ctx.config.head) throw new SyncHttpError(409, "vault_moved", "Another device pushed meanwhile.");
+
+  // Every device becomes an owner. Only devices whose sealed names vouch for their keys get any key.
+  const devices = (await ctx.client.devices()).devices.map((d) => ({ device: d, name: verifiedName(oldKey, vaultId, d) }));
+  if (devices.some((d) => d.name === null)) {
+    throw new Error(
+      "The server lists a device whose keys do not match the ones your devices sealed. Nothing was changed. " +
+        `Run ${cliName()} sync devices to see which one, and do not trust this server until you know why.`,
+    );
+  }
+  const list: AccessList = {
+    v: 1,
+    version: 1,
+    prev: null,
+    vaultId,
+    devices: devices.map(({ device: d }) => ({ id: d.id, signPub: d.signPub, encPub: d.encPub, role: "owner" as const })),
+  };
+  const accessList = signAccessList(list, deviceId, ctx.config.keys.sign);
+
+  const epoch = oldEpoch + 1;
+  const dirKey = generateSyncKey();
+  const slices = new Map<string, SliceState>();
+  const sliceFor = (scope: string): SliceState => {
+    const name = sliceName(scope, "");
+    let slice = slices.get(name);
+    if (!slice) {
+      slice = { id: sliceIdOf(dirKey, name), name, epoch: 1, key: generateKey() };
+      slices.set(name, slice);
+    }
+    return slice;
+  };
+  const records: { id: string; slice: string; blob: string; ref: ValueRef }[] = [];
+  for (const p of live.values()) {
+    const slice = sliceFor(p.scope);
+    const id = recordIdV2(slice.key, p.scope, p.key, "");
+    const payload: PayloadV2 = {
+      v: 2,
+      scope: p.scope,
+      key: p.key,
+      env: "",
+      value: p.value,
+      deleted: false,
+      updatedAt: p.updatedAt,
+      device: p.device || deviceId,
+      counter: 1,
+    };
+    const blob = sealRecord(slice.key, payload, { vaultId, sliceId: slice.id, sliceEpoch: 1, recordId: id }, { deviceId, key: ctx.config.keys.sign });
+    records.push({ id, slice: slice.id, blob, ref: { scope: p.scope, key: p.key, environment: "" } });
+  }
+  const environments = ctx.vault.listEnvironments();
+  const result = await ctx.client.rotate({
+    format: 2,
+    epoch,
+    baseRevision: base!,
+    removeDevices: [],
+    sealedKeys: Object.fromEntries(list.devices.map((d) => [d.id, sealSyncKey(dirKey, d.encPub, { vaultId, deviceId: d.id, epoch })])),
+    sealedNames: Object.fromEntries(devices.map(({ device: d, name }) => [d.id, sealName(dirKey, vaultId, d.id, name!)])),
+    slices: [...slices.values()].map((s) => ({
+      id: s.id,
+      epoch: 1,
+      sealedName: sealSliceName(s.key, { vaultId, sliceId: s.id, epoch: 1 }, s.name),
+      sealedKeys: Object.fromEntries(
+        list.devices.map((d) => [d.id, sealSliceKey(s.key, d.encPub, { vaultId, deviceId: d.id, sliceId: s.id, epoch: 1 })]),
+      ),
+    })),
+    records: records.map(({ id, slice, blob }) => ({ id, slice, blob })),
+    accessList,
+    directory: sealDirectory(dirKey, vaultId, epoch, { v: 1, environments }),
+    directoryRev: 0,
+  });
+
+  const first = result.head - records.length;
+  const revs = new Map(records.map((r, i) => [idOf(r.ref), first + 1 + i]));
+  ctx.vault.transaction(() => {
+    // Dirty rows stay dirty: a change not pushed yet goes out under format 2.
+    // Their counter stays 0, so the next push is write 1, which no device refuses.
+    for (const row of ctx.vault.sync.rows()) ctx.vault.sync.rebase(row, revs.get(idOf(refOf(row))) ?? 0);
+    ctx.config.syncKey = dirKey;
+    ctx.config.epoch = result.epoch;
+    ctx.config.head = result.head;
+    ctx.config.v2 = freshState(accessList, { rev: 1, environments });
+    ctx.config.v2.slices = [...slices.values()];
+    writeSync(ctx.vault, ctx.dataKey, ctx.config);
+  });
 }

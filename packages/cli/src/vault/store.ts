@@ -1,3 +1,4 @@
+import { cliName } from "../ui/cli-name";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync } from "node:fs";
 import { cliActor, type AuditActor } from "../audit/actor";
@@ -486,8 +487,8 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     // key's only value, or not at all.
     if (syncOn() && syncFormat() < 2) {
       throw new Error(
-        `${what}: this vault syncs, and environments don't sync yet. They will in a later release. ` +
-          "Until then, use environments on a vault that doesn't sync.",
+        `${what}: this vault syncs in the older sync format, which can't carry environments. ` +
+          `Run ${cliName()} sync upgrade to move it to the one that can.`,
       );
     }
   };

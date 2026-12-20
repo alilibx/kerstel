@@ -211,7 +211,7 @@ test("reads and writes are audited with their environment", () => {
 test("a synced vault refuses environments until they sync", () => {
   const v = memVault();
   v.setMeta(SYNC_VAULT_META, "vault-id");
-  expect(() => v.addEnvironment("prod")).toThrow(/don't sync yet/);
+  expect(() => v.addEnvironment("prod")).toThrow(/sync upgrade/);
   expect(v.listEnvironments()).toEqual([]);
 });
 

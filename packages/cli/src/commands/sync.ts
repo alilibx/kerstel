@@ -35,7 +35,17 @@ import {
 } from "../sync/engine";
 import { leaveSyncNotice, syncLockPath, tryLockSync, waitForSyncLock } from "../sync/background";
 import { SYNC_FORMAT, sealDirectory } from "../sync/format2";
-import { addedDevice, firstAccessList, freshState, joinedAccessList, leavingList, refreshAccessList, refreshTrust } from "../sync/engine2";
+import {
+  addedDevice,
+  firstAccessList,
+  freshState,
+  joinedAccessList,
+  leavingList,
+  outdatedDevices,
+  refreshAccessList,
+  refreshTrust,
+  upgradeVault,
+} from "../sync/engine2";
 import { PIN_NEEDS_HTTPS, SyncHttpError, pairingClient, syncClient, type Fetch, type SyncClient } from "../sync/http";
 import { encodeJoinValue, parseJoinInput } from "../sync/join-value";
 import { copyToClipboard } from "../clipboard";
@@ -108,6 +118,7 @@ const usage = () => `Usage:
   ${cliName()} sync add-device              Show a one-time line to pair another device
   ${cliName()} sync join [<value>]          Join a synced vault from this device
   ${cliName()} sync remove-device <name>    Remove a device and replace the sync key
+  ${cliName()} sync upgrade                 Move this vault to the sync format that carries environments
   ${cliName()} sync off [--delete-vault]    Stop syncing this device
 ${serverUsageLines()}`;
 
@@ -252,6 +263,7 @@ export async function syncCommand(args: string[], deps: SyncDeps = {}): Promise<
   if (sub === "add-device") return addDevice(rest, deps, open);
   if (sub === "join") return join(rest, deps, open);
   if (sub === "remove-device") return removeDevice(rest, deps, open);
+  if (sub === "upgrade") return upgrade(rest, deps, open);
   if (sub === "server") return syncServerCommand(rest, deps);
   if (sub === "--help" || sub === "help") {
     console.log(usage());
@@ -1414,6 +1426,62 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
 }
 
 /** Sync spec §7.3: remove another device, which replaces the sync key. */
+/**
+ * Environments spec §11: moves a format-1 vault to format 2, which carries
+ * environments. One request, from this device, once every device in the
+ * vault runs a Kerstel that reads format 2 and has synced with it.
+ */
+async function upgrade(args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
+  if (args.length > 0) {
+    fail(`Usage: ${cliName()} sync upgrade`);
+    return 2;
+  }
+  const ctx = await open();
+  try {
+    const sync = contextFor(ctx, deps);
+    if (!sync) {
+      notOn();
+      return 1;
+    }
+    if (sync.config.v2) {
+      ok("This vault already uses the sync format that carries environments.");
+      return 0;
+    }
+    const report = emptyReport();
+    try {
+      const health = await sync.client.health();
+      if (!(health.formats ?? [1]).includes(SYNC_FORMAT)) {
+        fail(`The server runs a kerstel-server too old for environments. Update it first, then run ${cliName()} sync upgrade again.`);
+        return 1;
+      }
+      // Brings this copy up to date and sends what changed here, so the upgrade starts from the server's latest.
+      const first = await syncOnce(sync);
+      if (first.conflicts.length > 0) {
+        fail(`Settle the open sync conflicts first: run ${cliName()} sync.`);
+        return 1;
+      }
+      const outdated = await outdatedDevices(sync);
+      if (outdated.length > 0) {
+        fail(
+          `${plural(outdated.length, "device runs", "devices run")} a Kerstel that can't read the new format yet: ${outdated.join(", ")}. ` +
+            `Update Kerstel there and run ${cliName()} sync once, then run ${cliName()} sync upgrade again.`,
+        );
+        return 1;
+      }
+      await upgradeVault(sync, report, (c, r) => pull(c, r));
+      recordResult(ctx.vault, null, sync.client.address());
+    } catch (error) {
+      recordResult(ctx.vault, explain(error));
+      fail(`Could not upgrade the vault: ${explain(error)}`);
+      return 1;
+    }
+    ok(`Upgraded. This vault now syncs environments. Add one with ${cliName()} env add <name>.`);
+    return 0;
+  } finally {
+    ctx.vault.close();
+  }
+}
+
 async function removeDevice(args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
   if (args.length !== 1 || args[0]!.startsWith("-")) {
     fail(`Usage: ${cliName()} sync remove-device <name>`);
