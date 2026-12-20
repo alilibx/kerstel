@@ -4,6 +4,11 @@ All notable changes to Kerstel are listed here. Versions follow [Semantic Versio
 
 ## 0.5.1 (unreleased)
 
+### Added
+
+- A [Coding agents](https://kerstel.dev/docs/coding-agents) page in the docs. It covers what an agent working in your terminal can reach today, how to give it a new secret without pasting the value into the chat, and how to keep the tokens an agent's own tools use, such as an MCP server's, in the vault instead of in a config file.
+- `kerstel init` offers to add a short note on Kerstel to the project's `AGENTS.md` or `CLAUDE.md`, when it has one. The note tells coding agents to run code through Kerstel, never to print a value, and to ask you to store a new secret rather than take it in the chat. `--yes` adds it, no file is ever created for it, a re-run brings it up to date, and `kerstel uninstall` takes it out. It is advice: an agent that ignores it can still reveal a value.
+
 ### Fixed
 
 - `kerstel sync setup <url> --pin <pin>` with a pin that starts with `-` and is missing its `sha256/` prefix now says it is not a certificate pin, instead of printing the usage line.
