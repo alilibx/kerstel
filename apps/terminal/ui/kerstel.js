@@ -262,7 +262,7 @@
     const open = force ?? panel.hidden;
     panel.hidden = !open;
     document.getElementById("kbtn").classList.toggle("on", open);
-    KT.prefs.panelOpen = open; KT.savePrefs();
+    KT.savePrefs({ panelOpen: open });
     KT.refit();
     if (open) { render(); refresh(); } else KT.focusTerminal();
   }
@@ -277,7 +277,8 @@
   (async () => {
     state.info = await KT.invoke("kerstel_info").catch(() => null);
     const firstRun = !KT.prefs.seenKerstel && state.info && !state.info.path;
-    KT.prefs.seenKerstel = true; KT.savePrefs();
-    if (firstRun || KT.prefs.panelOpen) togglePanel(true);
+    KT.savePrefs({ seenKerstel: true });
+    // The panel reopens if you left it open, but only in the window that opens at launch.
+    if (firstRun || (KT.prefs.panelOpen && KT.firstWindow)) togglePanel(true);
   })();
 })();

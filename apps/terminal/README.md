@@ -8,6 +8,8 @@ adds a few quiet helpers:
 - **Tabs**: ⌘T (Ctrl+Shift+T on Linux) opens a tab in the current folder, and ⌘W closes it. From two
   tabs on, the top bar shows them, with the branch on the one in view. Drag a tab to move it, and
   double-click it to name it. A dot marks a tab whose command finished while you were elsewhere.
+- **Windows**: ⌘N (Ctrl+Shift+N) opens another window in the current folder. Each window has its
+  own tabs, and closing a window ends its shells.
 - **Command blocks**: a hairline separates each command, and every command shows its duration
   and a ✓ or ✕ with the exit code at the right.
 - **Key hints**: a row of shortcuts at the bottom that lights up as you use them.
@@ -26,6 +28,7 @@ adds a few quiet helpers:
 | Command palette | ⌘K or ⌘⇧P | Ctrl+Shift+K or Ctrl+Shift+P |
 | New tab         | ⌘T    | Ctrl+Shift+T     |
 | Close tab       | ⌘W    | Ctrl+Shift+W     |
+| New window      | ⌘N    | Ctrl+Shift+N     |
 | Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+PgDn / Ctrl+PgUp, Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–8, last tab | ⌘1–⌘8, ⌘9 | Ctrl+Shift+1–8, Ctrl+Shift+9 |
 | Clear           | ⌘L    | Ctrl+Shift+L     |

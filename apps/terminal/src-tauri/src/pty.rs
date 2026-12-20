@@ -18,6 +18,8 @@ const KERSTEL_ZSH: &str = include_str!("../shell/kerstel.zsh");
 const KERSTEL_BASH: &str = include_str!("../shell/kerstel.bash");
 
 struct Session {
+    /// The label of the window the session belongs to.
+    owner: String,
     master: Box<dyn MasterPty + Send>,
     /// Bytes for the shell. A writer thread owns the PTY's writer, so a program
     /// that stops reading blocks only that thread, never the app or other sessions.
@@ -69,6 +71,7 @@ impl Sessions {
     /// shell is then killed.
     pub(crate) fn spawn(
         &self,
+        owner: &str,
         cmd: CommandBuilder,
         size: PtySize,
         mut emit: impl FnMut(PtyEvent) -> bool + Send + 'static,
@@ -181,7 +184,7 @@ impl Sessions {
             }
         });
 
-        map.insert(id, Session { master: pair.master, input, killer });
+        map.insert(id, Session { owner: owner.to_string(), master: pair.master, input, killer });
         Ok(id)
     }
 
@@ -205,6 +208,19 @@ impl Sessions {
         let map = self.map.lock().unwrap();
         let s = map.get(&id).ok_or("session closed")?;
         s.master.resize(size).map_err(|e| e.to_string())
+    }
+
+    /// Ends every session of one window: when it closes, or when its page loads
+    /// again and its old shells have nobody left to show them.
+    pub(crate) fn kill_owned_by(&self, owner: &str) {
+        let ended: Vec<Session> = {
+            let mut map = self.map.lock().unwrap();
+            let ids: Vec<u32> = map.iter().filter(|(_, s)| s.owner == owner).map(|(id, _)| *id).collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+        };
+        for mut s in ended {
+            let _ = s.killer.kill();
+        }
     }
 
     pub(crate) fn kill(&self, id: u32) {
@@ -295,6 +311,7 @@ fn take_utf8(buf: &mut Vec<u8>) -> String {
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, Sessions>,
     cols: u16,
     rows: u16,
@@ -304,7 +321,7 @@ pub fn pty_spawn(
     let cwd = cwd.map(PathBuf::from).filter(|p| p.is_dir())
         .or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
     let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
-    state.spawn(build_command(&app, &cwd), size, move |ev| on_event.send(ev).is_ok())
+    state.spawn(window.label(), build_command(&app, &cwd), size, move |ev| on_event.send(ev).is_ok())
 }
 
 #[tauri::command]
@@ -315,6 +332,12 @@ pub fn pty_write(state: State<'_, Sessions>, id: u32, data: String) -> Result<()
 #[tauri::command]
 pub fn pty_resize(state: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     state.resize(id, PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+}
+
+/// Called when a window's page starts, to end shells an earlier load of it left.
+#[tauri::command]
+pub fn pty_reset_window(window: tauri::Window, state: State<'_, Sessions>) {
+    state.kill_owned_by(window.label());
 }
 
 #[tauri::command]
@@ -339,7 +362,7 @@ mod tests {
     /// Spawns `script` and collects its events until `Exit`, or until `limit`.
     fn run(sessions: &Sessions, script: &str) -> (u32, mpsc::Receiver<PtyEvent>) {
         let (tx, rx) = mpsc::channel();
-        let id = sessions.spawn(sh(script), size(), move |ev| tx.send(ev).is_ok()).unwrap();
+        let id = sessions.spawn("test", sh(script), size(), move |ev| tx.send(ev).is_ok()).unwrap();
         (id, rx)
     }
 
@@ -387,7 +410,7 @@ mod tests {
         };
         // `set -m` puts the job in its own process group, as an interactive shell
         // does, so it outlives the shell and keeps the PTY open.
-        sessions.spawn(sh("set -m; yes xxxxxxxxxxxxxxxx & sleep 0.2; exit 5"), size(), emit).unwrap();
+        sessions.spawn("test", sh("set -m; yes xxxxxxxxxxxxxxxx & sleep 0.2; exit 5"), size(), emit).unwrap();
         let started = Instant::now();
         let deadline = started + Duration::from_secs(4);
         let mut exit = None;
@@ -434,6 +457,21 @@ mod tests {
         let (text, exit) = until_exit(&rx, Duration::from_secs(5));
         assert!(text.contains("got:ping"), "got {text:?}");
         assert_eq!(exit, Some(Some(0)));
+    }
+
+    #[test]
+    fn closing_a_window_ends_only_its_own_shells() {
+        let sessions = Sessions::default();
+        let (tx_a, rx_a) = mpsc::channel();
+        let (tx_b, rx_b) = mpsc::channel();
+        sessions.spawn("w-1", sh("sleep 30"), size(), move |ev| tx_a.send(ev).is_ok()).unwrap();
+        let b = sessions.spawn("main", sh("sleep 30"), size(), move |ev| tx_b.send(ev).is_ok()).unwrap();
+        sessions.kill_owned_by("w-1");
+        let (_, exit_a) = until_exit(&rx_a, Duration::from_secs(5));
+        assert!(exit_a.is_some(), "the closed window's shell ended");
+        let (_, exit_b) = until_exit(&rx_b, Duration::from_millis(300));
+        assert!(exit_b.is_none(), "the other window's shell kept running");
+        sessions.kill(b);
     }
 
     #[test]

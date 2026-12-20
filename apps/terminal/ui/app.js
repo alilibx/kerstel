@@ -9,10 +9,17 @@
   const $ = (id) => document.getElementById(id);
 
   // ---------- preferences (per machine, best effort) ----------
-  const prefs = (() => {
+  // Every window shares these, so a save writes only the keys it changes,
+  // on top of what is stored now, and never another window's stale copy.
+  const readPrefs = () => {
     try { return JSON.parse(localStorage.getItem("kerstel-terminal") || "{}"); } catch { return {}; }
-  })();
-  const savePrefs = () => { try { localStorage.setItem("kerstel-terminal", JSON.stringify(prefs)); } catch {} };
+  };
+  const prefs = readPrefs();
+  const savePrefs = (changes) => {
+    const stored = { ...readPrefs(), ...changes };
+    Object.assign(prefs, stored);
+    try { localStorage.setItem("kerstel-terminal", JSON.stringify(stored)); } catch {}
+  };
   const FONT_DEFAULT = 13.5;
   let fontSize = prefs.fontSize || FONT_DEFAULT;
 
@@ -75,6 +82,11 @@
     tab.pane.dispose();
     if (!tabs.length) { appWindow.close().catch(() => {}); return; }
     showActive();
+  }
+
+  /** Opens another window, starting in the current pane's folder. */
+  function newWindow() {
+    invoke("new_window", { cwd: active()?.cwd || home || null }).catch((e) => toast(`Could not open a window: ${e}`, "bad"));
   }
 
   function moveTab(delta) {
@@ -203,7 +215,7 @@
   }
   function zoom(delta) {
     fontSize = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, fontSize + delta));
-    prefs.fontSize = fontSize; savePrefs();
+    savePrefs({ fontSize });
     for (const t of tabs.tabs) t.pane.setFontSize(fontSize);
     flash("zoom");
   }
@@ -217,7 +229,7 @@
   }
   function toggleHints() {
     hints.classList.toggle("off");
-    prefs.hideHints = hints.classList.contains("off"); savePrefs();
+    savePrefs({ hideHints: hints.classList.contains("off") });
     active()?.refit();
     flash("toggle");
   }
@@ -233,6 +245,7 @@
     zoomReset: () => zoom(0),
     hints: toggleHints,
     newTab: () => newTab(),
+    newWindow,
     close: () => closeTab(),
     nextTab: () => activate(tabs.step(1)),
     prevTab: () => activate(tabs.step(-1)),
@@ -245,9 +258,9 @@
   // How each action's keys read, for the palette and tooltips.
   const CHORDS = isMac
     ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
-        newTab: "⌘T", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[" }
+        newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[" }
     : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
-        newTab: "Ctrl⇧T", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp" };
+        newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp" };
   const tabChord = (i, last) => (i < 8 ? `${modLabel}${i + 1}` : last ? `${modLabel}9` : "");
 
   // A shortcut can arrive twice on macOS, as a key and from the app's menu.
@@ -293,6 +306,7 @@
       case "c": return isMac ? null : "copy";   // macOS uses the native copy event
       case "v": return isMac ? null : "paste";  // macOS uses the native paste event
       case "t": return "newTab";
+      case "n": return "newWindow";
       case "w": return "close";
       case "=": case "+": return "zoomIn";
       case "-": case "_": return "zoomOut";
@@ -319,7 +333,7 @@
 
   // Keys typed outside a terminal (the tab strip, the Kerstel panel) still switch
   // and open tabs. Clearing, copying and pasting stay with the focused field.
-  const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "close", "nextTab", "prevTab",
+  const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "newWindow", "close", "nextTab", "prevTab",
     "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9"]);
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.(".xterm") || e.target === palIn) return;
@@ -335,7 +349,7 @@
   // ---------- command palette ----------
   const pal = $("pal"), palIn = $("palIn"), palList = $("palList");
   const PALETTE_ACTIONS = [
-    ["New tab", "newTab"], ["Close tab", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
+    ["New tab", "newTab"], ["New window", "newWindow"], ["Close tab", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
@@ -461,14 +475,18 @@
   }
   window.KT = {
     invoke, toast, runInTerminal, prefs, savePrefs, modLabel,
+    firstWindow: appWindow.label === "main", // the window that opens at launch
     onCommandDone: (fn) => commandDoneListeners.push(fn),
     refit: () => active()?.refit(),
     focusTerminal: () => active()?.focus(),
   };
 
   // ---------- start ----------
+  // A window opened with ⌘N gets its folder from Rust, in __KT_START__.
   (async () => {
     try { home = await invoke("home_dir"); } catch {}
-    await newTab(home || "/");
+    // After a reload of this page, end the shells its earlier load left behind.
+    await invoke("pty_reset_window").catch(() => {});
+    await newTab(window.__KT_START__?.cwd || home || "/");
   })();
 })();

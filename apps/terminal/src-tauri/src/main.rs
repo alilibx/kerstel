@@ -5,8 +5,9 @@ mod kerstel;
 mod pty;
 
 use std::path::{Path, PathBuf};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu, WINDOW_SUBMENU_ID};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// The current git branch for `cwd`, read from `.git/HEAD` without running git.
 /// Returns a short commit id when HEAD is detached.
@@ -52,6 +53,35 @@ fn clipboard_write(text: String) -> Result<(), String> {
     arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
 }
 
+/// Opens another window with the same look as the first, the size of `from` and
+/// offset a little from it. Its first tab starts in `cwd`. Async, because a
+/// window made on the thread that runs synchronous commands can deadlock.
+#[tauri::command]
+async fn new_window(app: AppHandle, from: WebviewWindow, cwd: Option<String>) -> Result<(), String> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let mut config = app.config().app.windows.first().cloned().ok_or("no window to copy")?;
+    config.label = format!("w-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    config.center = false;
+    let scale = from.scale_factor().unwrap_or(1.0);
+    if let Ok(size) = from.inner_size() {
+        let size = size.to_logical::<f64>(scale);
+        config.width = size.width;
+        config.height = size.height;
+    }
+    if let Ok(pos) = from.outer_position() {
+        let pos = pos.to_logical::<f64>(scale);
+        config.x = Some(pos.x + 28.0);
+        config.y = Some(pos.y + 28.0);
+    }
+    let start = serde_json::json!({ "cwd": cwd });
+    WebviewWindowBuilder::from_config(&app, &config)
+        .map_err(|e| e.to_string())?
+        .initialization_script(format!("window.__KT_START__ = {start};"))
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// The app's menus on macOS. Items that act on tabs send their id to the focused
 /// window as a "menu" event, which runs the same action as the shortcut. They also
 /// replace Tauri's default menus, whose ⌘W would close the whole window.
@@ -72,6 +102,7 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::quit(app, None)?,
         ])?,
         &Submenu::with_items(app, "Shell", true, &[
+            &item("newWindow", "New Window", "CmdOrCtrl+N")?,
             &item("newTab", "New Tab", "CmdOrCtrl+T")?,
             &sep()?,
             &item("close", "Close", "CmdOrCtrl+W")?,
@@ -91,7 +122,8 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &sep()?,
             &PredefinedMenuItem::fullscreen(app, None)?,
         ])?,
-        &Submenu::with_items(app, "Window", true, &[
+        // This id makes macOS list the open windows here.
+        &Submenu::with_id_and_items(app, WINDOW_SUBMENU_ID, "Window", true, &[
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, None)?,
             &sep()?,
@@ -115,11 +147,19 @@ fn main() {
     };
     builder
         .manage(pty::Sessions::default())
+        // A closed window's shells end with it.
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                window.state::<pty::Sessions>().kill_owned_by(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::pty_reset_window,
+            new_window,
             git_branch,
             home_dir,
             clipboard_read,

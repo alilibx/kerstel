@@ -69,7 +69,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 ## 0.7.0: tabs, splits and windows in Kerstel Terminal
 
 - [x] Tabs: open one in the current folder, switch with ⌘1–9, reorder and rename ([#145](https://github.com/alilibx/kerstel/issues/145))
-- [ ] More than one window, and the app's own menus on macOS ([#146](https://github.com/alilibx/kerstel/issues/146))
+- [x] More than one window, and the app's own menus on macOS ([#146](https://github.com/alilibx/kerstel/issues/146))
 - [ ] Split panes, with focus, resize and zoom from the keyboard ([#147](https://github.com/alilibx/kerstel/issues/147))
 - [ ] Find in scrollback ([#148](https://github.com/alilibx/kerstel/issues/148))
 - [ ] Clickable links and file paths ([#149](https://github.com/alilibx/kerstel/issues/149))
