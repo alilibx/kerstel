@@ -1600,3 +1600,25 @@ test("a project set up before the note existed is offered it on a re-run, and un
   expect(file?.label).toBe("demo-app: CLAUDE.md");
   expect(file?.after).toBe(AGENT_RULES);
 });
+
+test("an AGENTS.md saved while init is asking keeps the new edit, and the note is not added", async () => {
+  isolateEnv({ prefix: "init-agents-race" });
+  await bootLocalDaemon();
+  const root = makeProject({ "package.json": NPM_PACKAGE, ".env": "SERVICE_TOKEN=agents-value\n", "AGENTS.md": AGENT_RULES });
+  const edited = `${AGENT_RULES}\nA rule saved while init was asking.\n`;
+  const scripted = new ScriptedPrompter(["each", "project", "accept", "add", "apply"]);
+  // Saves AGENTS.md at the last question, after init has read it and planned the note.
+  const prompter: Prompter = {
+    select: async (question, choices, defaultValue) => {
+      if (question === "Apply these changes?") writeFileSync(join(root, "AGENTS.md"), edited);
+      return scripted.select(question, choices, defaultValue);
+    },
+    multiselect: (question, choices, initial) => scripted.multiselect(question, choices, initial),
+    text: (question, opts) => scripted.text(question, opts),
+  };
+
+  const { code, out } = await initQuietly(root, [], prompter);
+  expect(code).toBe(0);
+  expect(out).toContain("AGENTS.md changed while init was asking, so the note was not added.");
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(edited);
+});

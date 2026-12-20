@@ -29,7 +29,7 @@ Agents read instructions from a file in the repository: `AGENTS.md` for most of 
 
 This project keeps its secrets in Kerstel, a local vault. Its `.env` files hold references such as `DATABASE_URL=ks:web`, not values. Kerstel fills in the values when a command runs through it.
 
-- Run the project's scripts as usual (`npm run dev`, `bun run test`). They are wired through Kerstel and get their values. To give secrets to a command that isn't a script, run `kerstel exec -- <command>` for Node or Bun, or `kerstel run -- <command>` for anything else.
+- Run the project's scripts as usual (`npm run dev`, `bun run test`). They are wired through Kerstel and get their values. To give secrets to a command that isn't a script, run `kerstel exec -- <command>` for Node or Bun, or `kerstel run -- <command>` for anything else, from the folder that holds the `.env` file, since that is where Kerstel reads the references.
 - Never print a secret. Don't run `kerstel get --reveal` or `kerstel resolve`, and don't print `process.env` or a value the code reads: anything printed lands in your context and the transcript.
 - `kerstel ls` and `kerstel refs` list secrets by name, without values. `kerstel doctor` explains a setup problem, such as an app that receives `ks:web` instead of a value. Never fix one by writing the real value into a file.
 - If the project needs a new secret, don't ask for it in the chat. Ask the person to store it, in `kerstel ui` or by piping it to `kerstel set <scope>/<KEY>`. If your tool can collect a secret privately into a file, store it yourself with `kerstel set <scope>/<KEY> < <file>`. Then add `KEY=ks:<scope>` to `.env`. The scope is the name after `ks:` on the other lines, or `global` for a key all your projects share.

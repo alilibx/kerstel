@@ -49,7 +49,7 @@
 
 This project keeps its secrets in Kerstel, a local vault. Its `.env` files hold references such as `DATABASE_URL=ks:web`, not values. Kerstel fills in the values when a command runs through it.
 
-- Run the project&#39;s scripts as usual (`npm run dev`, `bun run test`). They are wired through Kerstel and get their values. To give secrets to a command that isn&#39;t a script, run `kerstel exec -- &lt;command&gt;` for Node or Bun, or `kerstel run -- &lt;command&gt;` for anything else.
+- Run the project&#39;s scripts as usual (`npm run dev`, `bun run test`). They are wired through Kerstel and get their values. To give secrets to a command that isn&#39;t a script, run `kerstel exec -- &lt;command&gt;` for Node or Bun, or `kerstel run -- &lt;command&gt;` for anything else, from the folder that holds the `.env` file, since that is where Kerstel reads the references.
 - Never print a secret. Don&#39;t run `kerstel get --reveal` or `kerstel resolve`, and don&#39;t print `process.env` or a value the code reads: anything printed lands in your context and the transcript.
 - `kerstel ls` and `kerstel refs` list secrets by name, without values. `kerstel doctor` explains a setup problem, such as an app that receives `ks:web` instead of a value. Never fix one by writing the real value into a file.
 - If the project needs a new secret, don&#39;t ask for it in the chat. Ask the person to store it, in `kerstel ui` or by piping it to `kerstel set &lt;scope&gt;/&lt;KEY&gt;`. If your tool can collect a secret privately into a file, store it yourself with `kerstel set &lt;scope&gt;/&lt;KEY&gt; &lt; &lt;file&gt;`. Then add `KEY=ks:&lt;scope&gt;` to `.env`. The scope is the name after `ks:` on the other lines, or `global` for a key all your projects share.

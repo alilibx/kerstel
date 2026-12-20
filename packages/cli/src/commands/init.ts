@@ -792,6 +792,25 @@ async function planAgentNotesChange(root: string, label: string, prompter: Promp
   return { path: plan.path, label: shown, before: plan.before, after: plan.after, count: 1 };
 }
 
+/**
+ * True when the file still holds what init read before asking. Someone, or an
+ * agent, may save it while a prompt is open, and writing the copy read
+ * earlier would throw their edit away. The file is not in the backup.
+ */
+function agentNotesUnchanged(change: AgentNotesChange): boolean {
+  let now: string | null;
+  try {
+    now = readFileSync(change.path, "utf8");
+  } catch {
+    now = null;
+  }
+  if (now === change.before) return true;
+  console.log(
+    yellow(`!  ${change.label} changed while init was asking, so the note was not added. Run ${cliName()} init again to add it.`),
+  );
+  return false;
+}
+
 function agentNotesDone(change: AgentNotesChange): string {
   return change.count === 2
     ? `Brought the note on Kerstel in ${change.label} up to date.`
@@ -1337,7 +1356,7 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
       // A project set up before init offered the note gets it on a re-run.
       // Asking is the approval here: there is no other change to apply.
       const notes = options.dryRun ? null : await planAgentNotesChange(agentsRoot, agentsLabel, prompter);
-      if (notes) {
+      if (notes && agentNotesUnchanged(notes)) {
         writeFileSync(notes.path, notes.after);
         ok(agentNotesDone(notes));
       }
@@ -1486,7 +1505,7 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
         writeFileSync(g.path, g.after),
       );
     }
-    if (agentNotes) {
+    if (agentNotes && agentNotesUnchanged(agentNotes)) {
       await withSpinner(`Updating ${agentNotes.label}`, agentNotesDone(agentNotes), async () =>
         writeFileSync(agentNotes.path, agentNotes.after),
       );
