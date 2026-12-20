@@ -36,17 +36,23 @@ body {
 .tabview[hidden] { display: none; }
 .split.row { flex-direction: row; }
 .split.column { flex-direction: column; }
-.pane { box-sizing: content-box; min-width: 0; min-height: 0; padding: 12px 6px 6px 18px; overflow: hidden; }
-.tabview.multi .pane { padding: 10px 6px 6px 14px; }
+/* Panes and dividers take no room beyond their share, so each pane's size is
+   exactly its share of the split. The terminal is inset inside its pane, and a
+   divider's line is drawn over the edge of the pane after it. */
+.pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.pane > .term { position: absolute; inset: 12px 6px 6px 18px; }
+.tabview.multi .pane > .term { inset: 10px 6px 6px 14px; }
 .pane[hidden] { display: none; }
 .tabview.multi .pane .xterm-screen { transition: opacity .12s; }
 .tabview.multi .pane:not(.on) .xterm-screen { opacity: .82; }
-.divider { flex: 0 0 1px; background: var(--line); position: relative; z-index: 1; }
+.divider { flex: 0 0 0; position: relative; z-index: 1; }
 .divider::before { content: ""; position: absolute; inset: 0 -4px; }
+.divider::after { content: ""; position: absolute; background: var(--line); inset: 0 auto 0 0; width: 1px; }
 .split.column > .divider::before { inset: -4px 0; }
+.split.column > .divider::after { inset: 0 0 auto 0; width: auto; height: 1px; }
 .split.row > .divider { cursor: col-resize; }
 .split.column > .divider { cursor: row-resize; }
-.divider:hover, .divider.drag { background: var(--mute); }
+.divider:hover::after, .divider.drag::after { background: var(--mute); }
 /* Zoom: only the zoomed pane and the splits around it stay. */
 .tabview.zoomed .split > :not(.zoompath) { display: none; }
 .tabview.zoomed .zoompath { flex: 1 1 0 !important; }

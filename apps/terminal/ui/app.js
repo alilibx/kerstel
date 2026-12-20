@@ -117,12 +117,11 @@
     const { cols, rows } = pane?.term ?? {};
     const W = tab.el.clientWidth, H = tab.el.clientHeight;
     if (!screen || !cols || !rows || !W || !H) return;
-    const css = getComputedStyle(pane.el);
-    const padX = parseFloat(css.paddingLeft) + parseFloat(css.paddingRight);
-    const padY = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+    const padX = pane.el.clientWidth - pane.inner.clientWidth; // the terminal's inset
+    const padY = pane.el.clientHeight - pane.inner.clientHeight;
     tab.layout.min = {
-      w: (12 * (screen.clientWidth / cols) + padX + 1) / W,
-      h: (4 * (screen.clientHeight / rows) + padY + 1) / H,
+      w: (12 * (screen.clientWidth / cols) + padX) / W,
+      h: (4 * (screen.clientHeight / rows) + padY) / H,
     };
   }
 

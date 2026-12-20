@@ -167,6 +167,19 @@ describe("resizing", () => {
     l.setDivider(l.root, 0, 0.95);
     expect(shape(l)).toBe("row(column(a, d):80, column(b, c):20)");
   });
+
+  test("a split with uneven shares keeps its smallest pane at the minimum when it shrinks", () => {
+    const l = new Layout("a");
+    l.min = { w: 0.1, h: 0.1 };
+    l.split("a", "right", "b");
+    l.split("b", "down", "c");
+    l.split("c", "right", "d"); // row(a, column(b, row(c, d)))
+    const inner = l.root.children[1].children[1];
+    inner.sizes = [0.2, 0.8]; // c has a fifth of the right half
+    l.setDivider(l.root, 0, 0.95);
+    // c needs 10% of the tab at a fifth of the right column, so the column keeps 50%.
+    expect(shape(l)).toBe("row(a, column(b, row(c:20, d:80)))");
+  });
 });
 
 describe("zoom", () => {

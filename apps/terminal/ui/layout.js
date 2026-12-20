@@ -72,11 +72,16 @@
       return map;
     }
 
-    /** The least room a node needs along an axis, as a fraction of the tab. */
+    /**
+     * The least room a node needs along an axis, as a fraction of the tab. A split
+     * shrinks its children in proportion, so along its own axis it needs enough
+     * room for the child whose minimum is largest for its share.
+     */
     minExtent(node, axis) {
       if (isLeaf(node)) return axis === "x" ? this.min.w : this.min.h;
       const each = node.children.map((c) => this.minExtent(c, axis));
-      return axisOf(node.dir) === axis ? each.reduce((a, b) => a + b, 0) : Math.max(...each);
+      if (axisOf(node.dir) !== axis) return Math.max(...each);
+      return Math.max(...each.map((m, i) => m / node.sizes[i]));
     }
 
     /**
