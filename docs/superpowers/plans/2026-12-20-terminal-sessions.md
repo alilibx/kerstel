@@ -99,7 +99,13 @@ Branch `feat/terminal-tabs`.
   - Each session keeps the shell's pid. `pty_running(ids?) -> Vec<String>` compares each PTY's `process_group_leader()` (`tcgetpgrp`) with it and names the rest, from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`), leaving out `less`, `man`, `top` and `htop`. When the leader is the shell's pid, its name is checked against the shell's and a list of shells, because `exec` keeps the pid. Without `ids` it covers every window, for quitting. A Rust test runs `sleep` under an interactive bash, and a copy of `sleep` named `less`.
   - `ui/ask.js` words the question, tested with `bun test`. `mayClose(panes, where)` in `app.js` asks it, one question at a time, and `closePane`, `closeTab` and the window's `onCloseRequested` wait for it. The capability adds `core:window:allow-destroy`, which `onCloseRequested` needs to close the window after asking.
   - On macOS, Quit in the app menu is a custom `quit` item sent to the focused window (or any window), which asks and then calls `quit_app`.
-- **Notifications (#152):** `tauri-plugin-notification`. The first notification asks for permission.
+- **Notifications (#152):**
+  - `ui/notify.js` has the pure parts, tested with `bun test`: the program's name, durations, the threshold, and the message.
+  - When a pane's command ends (`onCommandDone`, with its duration), `app.js` checks the threshold, read fresh from the stored preferences, then whether the pane's tab is in view in a focused window. If it isn't, `app.js` keeps a weak reference to the pane under its tag (one per pane, for as long as it lives) and calls Rust's `notify(title, body, tag)`.
+  - `notify.rs`: with a window focused, it emits `notify-toast` to that window, which shows a clickable message. Otherwise a thread shows a `notify-rust` notification and waits for its click (at most 32 wait at once). A click calls `show_pane(label, tag)`, which unminimizes, shows and focuses the window and emits `show-pane`. Then `app.js` switches to the tab and the pane.
+  - macOS: `set_application` with the bundle identifier, or Terminal's under `cargo run`.
+  - The palette has a choice mode (`openChoice`) for the threshold.
+  - Checked on Linux under Xvfb with a fake `org.freedesktop.Notifications` service in dbus-python, which logs each notification and sends `ActionInvoked` to click it.
 - **Restore (#153):** `session.json` through Rust `session_load` and `session_save`, saved after a 2 s debounce.
 - **Drop (#154):** Tauri's `onDragDropEvent`, with POSIX single-quote escaping.
 - **Settings (#155):** `settings.json` through Rust, a `settings` event broadcast to every window, and the light theme in CSS variables.

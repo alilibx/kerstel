@@ -13,6 +13,11 @@ adds a few quiet helpers:
 - **Asks before closing a running program**: closing a pane, tab or window, or quitting, while
   a program such as `vim` or `ssh` runs in it asks first, and Enter keeps it open. A shell at its
   prompt, and `less`, `man`, `top` and `htop`, close without asking.
+- **Tells you when a long command finishes**: a command that took 10 seconds or more and finishes
+  where you can't see it shows "npm finished ✓ in 2m 3s · ~/code/app": a system notification
+  when you're in another app, or a message in the window when you're in another tab. Click it to
+  go to the pane. It names only the program, never its arguments. Set it with **Notify after long
+  commands…** in the palette.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
   folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
   not typing in are dimmed a little.

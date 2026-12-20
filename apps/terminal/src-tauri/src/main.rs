@@ -3,6 +3,7 @@
 
 mod kerstel;
 mod links;
+mod notify;
 mod pty;
 
 use std::path::{Path, PathBuf};
@@ -218,6 +219,8 @@ fn main() {
             kerstel::kerstel_run,
             links::open_link,
             links::paths_exist,
+            notify::notify,
+            notify::show_pane,
         ])
         .run(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start");

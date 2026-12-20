@@ -49,10 +49,11 @@
       onCopyBlock: copyBlock,
       onKey: (e) => appShortcut(e),
       toast,
-      onCommandDone: (pane, cmd, code) => {
+      onCommandDone: (pane, cmd, code, ms) => {
         const tab = tabOf(pane);
         if (tab) { tabs.mark(tab.id, code === 0); renderBar(); }
         for (const fn of commandDoneListeners) fn(cmd);
+        tellIfOutOfSight(pane, cmd, code, ms);
       },
     });
   }
@@ -615,6 +616,8 @@
     moveTabLeft: () => moveTab(-1),
     moveTabRight: () => moveTab(1),
     quit, // macOS: Quit in the app's menu
+    notifyAfter: chooseNotifyAfter,
+    showFinished: () => finished?.(),
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -740,7 +743,7 @@
   window.__TAURI__.webviewWindow?.getCurrentWebviewWindow().listen("menu", (e) => run(String(e.payload), "menu")).catch(() => {});
 
   // ---------- command palette ----------
-  const pal = $("pal"), palIn = $("palIn"), palList = $("palList");
+  const pal = $("pal"), palIn = $("palIn"), palList = $("palList"), palEnter = $("palEnter");
   const PALETTE_ACTIONS = [
     ["New tab", "newTab"], ["New window", "newWindow"], ["Close", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
     ["Find…", "find"],
@@ -751,7 +754,8 @@
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
-    ["Show or hide key hints", "hints"],
+    ["Show or hide key hints", "hints"], ["Notify after long commands…", "notifyAfter"],
+    ["Show the command that finished", "showFinished", null, false, () => finished != null],
   ];
   const COMMON = [
     ["List files", "ls -la"], ["Git status", "git status"], ["Git log", "git log --oneline -20"],
@@ -759,6 +763,7 @@
   ];
   let items = [], sel = 0;
   let renaming = null; // the tab being renamed, while the palette asks for a name
+  let choosing = null; // { title, options: [{ label, run }] }, while the palette offers a choice
 
   function paletteItems(q) {
     if (renaming) {
@@ -766,6 +771,10 @@
     }
     q = q.trim().toLowerCase();
     const match = (s) => !q || s.toLowerCase().includes(q);
+    if (choosing) {
+      const list = choosing.options.filter((o) => match(o.label)).map((o) => ({ label: o.label, code: o.code ?? "", run: o.run }));
+      return list.length ? [[choosing.title, list]] : [];
+    }
     const groups = [];
     const recent = (active()?.history ?? []).filter(match).slice(0, 6).map((c) => ({ label: c, code: "", insert: c }));
     if (recent.length) groups.push(["Recent", recent]);
@@ -785,7 +794,7 @@
     const panes = tabs.active?.layout.size ?? 0;
     const closes = panes > 1 ? "Close pane" : "Close tab";
     const acts = PALETTE_ACTIONS
-      .filter(([, , , needsPanes]) => !needsPanes || panes > 1)
+      .filter(([, , , needsPanes, when]) => (!needsPanes || panes > 1) && (!when || when()))
       .map(([label, action, fn]) => [action === "close" ? closes : action === "zoomPane" && tabs.active?.layout.zoomed ? "Unzoom pane" : label, action, fn])
       .filter(([l]) => match(l))
       .map(([label, action, fn]) => ({ label, code: CHORDS[action] || "", run: fn || (() => run(action, "palette")) }));
@@ -828,25 +837,37 @@
   }
   function openPalette() {
     flash("palette");
-    renaming = null;
+    renaming = null; choosing = null;
+    palEnter.textContent = "insert";
     palIn.placeholder = "Search commands…";
     pal.hidden = false; palIn.value = ""; sel = 0;
     renderPalette(); palIn.focus();
   }
   function openRename(tab) {
     renaming = tab;
+    palEnter.textContent = "rename";
     palIn.placeholder = "Tab name";
     pal.hidden = false; palIn.value = tab.name; sel = 0;
     renderPalette(); palIn.focus(); palIn.select();
   }
-  function closePalette() { pal.hidden = true; renaming = null; active()?.focus(); }
+  /** Offers a choice in the palette, starting on option `start`. */
+  function openChoice(title, options, start = 0) {
+    renaming = null;
+    choosing = { title, options };
+    palEnter.textContent = "choose";
+    palIn.placeholder = title;
+    pal.hidden = false; palIn.value = ""; sel = start;
+    renderPalette(); markSelected(); palIn.focus();
+  }
+  function closePalette() { pal.hidden = true; renaming = null; choosing = null; active()?.focus(); }
   function choose(i) {
     const it = items[i];
     const typed = palIn.value.trim();
     const tab = renaming;
+    const offered = choosing;
     closePalette();
     if (tab) { tabs.rename(tab.id, typed); renderBar(); return; }
-    if (!it) { if (typed) active()?.paste(typed); return; }
+    if (!it) { if (typed && !offered) active()?.paste(typed); return; }
     if (it.run) it.run();
     else active()?.paste(it.insert); // inserted at the prompt, never run: you press Enter
   }
@@ -917,15 +938,103 @@
     if (!(await mayClose(everyPane(), "in this window"))) e.preventDefault();
   }).catch(() => {});
 
+  // ---------- telling you when a long command finishes ----------
+  // A command that ran at least `notifyAfter` seconds (10 by default, 0 for
+  // never) and finished in a pane you can't see: Rust shows a system
+  // notification when the app is behind other apps, and otherwise has the window
+  // you're in show a message. Either one, clicked, brings back the pane.
+  const NOTIFY_AFTER = [[10, "After 10 seconds"], [30, "After 30 seconds"], [60, "After 1 minute"], [0, "Never"]];
+  const notifyAfter = () => readPrefs().notifyAfter ?? 10; // read fresh: another window may have changed it
+  // Each pane keeps one tag for as long as it lives, so a notification still
+  // finds its pane however many came after it.
+  const tagOf = new WeakMap(); // pane -> tag
+  const paneOf = new Map(); // tag -> the pane, held weakly
+  let nextTag = 1;
+  function tagFor(pane) {
+    if (!tagOf.has(pane)) {
+      for (const [t, ref] of paneOf) if (!ref.deref()) paneOf.delete(t); // forget closed panes
+      tagOf.set(pane, nextTag);
+      paneOf.set(nextTag, new WeakRef(pane));
+      nextTag++;
+    }
+    return tagOf.get(pane);
+  }
+
+  /** True when `pane` is on screen: its tab in view, not hidden by another pane's zoom. */
+  function inView(pane) {
+    const tab = tabOf(pane);
+    return tab === tabs.active && (!tab.layout.zoomed || tab.layout.zoomed === pane);
+  }
+
+  async function tellIfOutOfSight(pane, cmd, code, ms) {
+    if (!KTNotify.long(ms, notifyAfter()) || !tabOf(pane)) return;
+    if (inView(pane) && (await appWindow.isFocused().catch(() => true))) return; // you saw it finish
+    const { title, body } = KTNotify.message(cmd, code, ms, short(pane.cwd));
+    invoke("notify", { title, body, tag: tagFor(pane) }).catch(() => {});
+  }
+
+  /** Shows the pane a notification was about, if it is still open. */
+  function showPane(tag) {
+    const pane = paneOf.get(tag)?.deref();
+    const tab = pane && tabOf(pane);
+    if (!tab) { active()?.focus(); return; }
+    activate(tab);
+    goToPane(pane);
+  }
+
+  let finished = null; // shows the pane of the last message about a finished command
+
+  function chooseNotifyAfter() {
+    const now = notifyAfter();
+    const at = Math.max(0, NOTIFY_AFTER.findIndex(([s]) => s === now));
+    openChoice("Notify when a command finishes out of sight", NOTIFY_AFTER.map(([s, label]) => ({
+      label: (s === now ? "● " : "") + label,
+      run: () => {
+        savePrefs({ notifyAfter: s });
+        toast(s ? `You'll hear about commands that take ${KTNotify.duration(s * 1000)} or longer.` : "Notifications are off.");
+      },
+    })), at);
+  }
+
+  {
+    const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
+    webview?.listen("show-pane", (e) => showPane(Number(e.payload))).catch(() => {});
+    // A command in another window, or another tab, finished while you were here.
+    webview?.listen("notify-toast", (e) => {
+      const { title, body, label, tag } = e.payload;
+      const show = () => {
+        finished = null;
+        $("toast").hidden = true;
+        invoke("show_pane", { label, tag }).catch(() => {});
+      };
+      finished = show; // also in the palette, for the keyboard
+      toast(`${title} ${body}`, "", show);
+    }).catch(() => {});
+  }
+
   // ---------- shared with kerstel.js ----------
   let toastTimer = 0;
-  function toast(text, kind = "") {
+  /**
+   * Shows a short message. With `onClick`, it stays longer and has a Show button.
+   * The button doesn't take the focus from the terminal; the palette offers the
+   * same thing for the keyboard.
+   */
+  function toast(text, kind = "", onClick = null) {
     const el = $("toast");
     el.textContent = text;
-    el.className = "toast " + kind;
+    el.className = "toast " + kind + (onClick ? " link" : "");
+    el.onclick = onClick && (() => { el.hidden = true; onClick(); });
+    if (onClick) {
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "toastgo";
+      go.textContent = "Show";
+      go.addEventListener("mousedown", (e) => e.preventDefault()); // keep the terminal's focus
+      el.append(go);
+    }
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (el.hidden = true), 3200);
+    toastTimer = setTimeout(() => (el.hidden = true), onClick ? 8000 : 3200);
   }
   /** Types a command at the prompt of the tab in view and runs it, so you see its output and answer its prompts. */
   function runInTerminal(command) {

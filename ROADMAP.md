@@ -75,7 +75,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [x] Clickable links and file paths ([#149](https://github.com/alilibx/kerstel/issues/149))
 - [x] Jump between commands, and copy a command's output ([#150](https://github.com/alilibx/kerstel/issues/150))
 - [x] Ask before closing a tab, pane or window while a program is running ([#151](https://github.com/alilibx/kerstel/issues/151))
-- [ ] A notification when a long command finishes while you're looking elsewhere ([#152](https://github.com/alilibx/kerstel/issues/152))
+- [x] A notification when a long command finishes while you're looking elsewhere ([#152](https://github.com/alilibx/kerstel/issues/152))
 - [ ] Reopen windows, tabs and their folders on relaunch, never their scrollback ([#153](https://github.com/alilibx/kerstel/issues/153))
 - [ ] Drop a file on the terminal to paste its path ([#154](https://github.com/alilibx/kerstel/issues/154))
 - [ ] Settings: font, a light theme that follows the system, and Option as Meta ([#155](https://github.com/alilibx/kerstel/issues/155))
