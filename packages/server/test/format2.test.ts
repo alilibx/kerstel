@@ -205,6 +205,8 @@ describe("devices and the access list", () => {
 
     const missingKey = await addDevice(owner, chain, laptop, [entryOf(owner), entryOf(laptop)], {});
     expect(missingKey.status).toBe(409);
+    // Most likely a slice another owner made meanwhile: the caller fetches the keys and tries again.
+    expect((await body(missingKey)).error).toBe("vault_moved");
     const changesOthers = await addDevice(owner, chain, laptop, [{ ...entryOf(owner), encPub: laptop.encPub }, entryOf(laptop)], {
       [slice]: blob(80),
     });
