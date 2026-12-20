@@ -234,6 +234,7 @@ test("schema 6 keeps every value of an older vault, as a shared value", () => {
     DROP TABLE environments;
     ALTER TABLE projects DROP COLUMN environment;
     ALTER TABLE audit_log DROP COLUMN environment;
+    ALTER TABLE projects DROP COLUMN env_files;
     PRAGMA user_version = 5;
   `);
   db.close();

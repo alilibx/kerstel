@@ -353,3 +353,95 @@ test("parseInitArgs reads --no-environments", () => {
   expect(options("/tmp/p", ["--no-environments"]).noEnvironments).toBe(true);
   expect(options("/tmp/p").noEnvironments).toBe(false);
 });
+
+test("a dotted suffix is its own file, not one every environment loads", () => {
+  expect(envFileSuffix(".env.prod.eu.local")).toBe("prod.eu");
+  expect(envFileSuffix(".env.prod.eu")).toBe("prod.eu");
+  expect(suggestEnvironmentName("prod.eu", [])).toBeNull();
+  const root = makeProject({ ".env": "A=base\n", ".env.local": "A=local\n", ".env.prod.eu.local": "A=eu\n", ".env.production": "A=prod\n" });
+  const loaded = loadEnvFiles(discoverEnvFiles(root));
+  const values = environmentValues(loaded, new Map([["prod.eu", null], ["production", "prod"]]), ["dev", "prod"]);
+  expect(values.get("dev")!.get("A")).toBe("local");
+  expect(values.get("prod")!.get("A")).toBe("local");
+});
+
+test("a reference overridden by plain values still keeps the key to one value", () => {
+  const root = makeProject({ ".env": "A=ks:shop\n", ".env.local": "A=local-plain\n", ".env.production.local": "A=prod-plain\n" });
+  const loaded = loadEnvFiles(discoverEnvFiles(root));
+  const keys = collectKeys(loaded);
+  expect(splitByEnvironment(keys, loaded, new Map([["production", "prod"]]), ["dev", "prod"])).toEqual([]);
+  expect(keys[0]!.environments).toBeNull();
+});
+
+test("a production credential behind a localhost dev value still goes to the vault", async () => {
+  isolateEnv({ prefix: "init-envs-classify" });
+  await bootLocalDaemon();
+  const root = makeProject({
+    "package.json": PACKAGE,
+    ".env": "DATABASE_URL=postgres://localhost/app\n",
+    ".env.production": "DATABASE_URL=postgres://app:prod-secret-pw@db.example.com/app\n",
+  });
+  const { out, result } = await captureLog(() => runInit(options(root, ["--yes"]), new DefaultsPrompter()));
+  expect(result).toBe(0);
+  expect(out).not.toContain("prod-secret-pw");
+  expect(readFileSync(join(root, ".env.production"), "utf8")).toBe("DATABASE_URL=ks:shop\n");
+  await withVault((vault) => {
+    expect(vault.getSecret(REF, "prod")).toBe("postgres://app:prod-secret-pw@db.example.com/app");
+    expect(vault.getSecret(REF, "dev")).toBe("postgres://localhost/app");
+  });
+});
+
+test("a suffix that can't be an environment name is offered for renaming", async () => {
+  isolateEnv({ prefix: "init-envs-unnamed" });
+  await bootLocalDaemon();
+  const root = makeProject({
+    "package.json": PACKAGE,
+    ".env": "DATABASE_URL=postgres://app:dev-secret-pw@db/app\n",
+    ".env.my_env": "DATABASE_URL=postgres://app:qa-secret-pw@db/app\n",
+  });
+  const prompter = new ScriptedPrompter(["rename", "qa", "accept", "apply"]);
+  const { out, result } = await captureLog(() => runInit(options(root), prompter));
+  expect(result).toBe(0);
+  expect(out).toContain(".env.my_env can't name an environment as written");
+  await withVault((vault) => {
+    expect(vault.listEnvironments()).toEqual(["dev", "qa"]);
+    expect(vault.getSecret(REF, "qa")).toBe("postgres://app:qa-secret-pw@db/app");
+  });
+
+  // Yes, with the file still skipped, keeps one value and says how to name it.
+  const kept = makeProject({
+    "package.json": PACKAGE.replace('"shop"', '"other"'),
+    ".env": "DATABASE_URL=postgres://app:dev-secret-pw@db/app\n",
+    ".env.my_env": "DATABASE_URL=postgres://app:qa-secret-pw@db/app\n",
+  });
+  const again = await captureLog(() => runInit(options(kept), new ScriptedPrompter(["yes", "accept", "apply"])));
+  expect(again.result).toBe(0);
+  expect(again.out).toContain("Only the skipped files differ");
+});
+
+test("uninstall restores a renamed environment's file from that environment", async () => {
+  isolateEnv({ prefix: "init-envs-rename-uninstall" });
+  await bootLocalDaemon();
+  const files = shopFiles();
+  const root = makeProject(files);
+  expect(await runInit(options(root), new ScriptedPrompter(["rename", "live", "accept", "apply"]))).toBe(0);
+  await withVault((vault) => {
+    expect(vault.listProjects()[0]!.envFiles).toEqual({ production: "live" });
+    // env rename keeps the record in step.
+    vault.renameEnvironment("live", "prod-eu");
+    expect(vault.listProjects()[0]!.envFiles).toEqual({ production: "prod-eu" });
+  });
+  if (handle) await handle.close();
+  handle = null;
+  daemonVault?.close();
+  daemonVault = null;
+
+  const { out, result } = await captureLog(() =>
+    uninstallCommand(["--yes"], undefined, { path: "/nonexistent/bun", compiled: false }),
+  );
+  expect(result).toBe(0);
+  expect(out).not.toContain("secret-pw");
+  for (const name of [".env", ".env.production"]) {
+    expect({ name, contents: readFileSync(join(root, name), "utf8") }).toEqual({ name, contents: files[name]! });
+  }
+});

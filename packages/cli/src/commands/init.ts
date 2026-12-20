@@ -4,7 +4,7 @@ import { openContext, type CliContext } from "../context";
 import { cliCommand, isCompiledBinary } from "../daemon/spawn";
 import { DESTINATION_CHOICES, explain, isSafeToDisplay, type Suggestion } from "../init/classify";
 import { collectKeys, loadEnvFiles, type CollectedKey, type LoadedEnvFile } from "../init/collect";
-import { applyEnvironmentPlan, environmentsClosing, planEnvironments, type EnvironmentPlan } from "../init/environments";
+import { applyEnvironmentPlan, envFilesOf, environmentsClosing, planEnvironments, type EnvironmentPlan } from "../init/environments";
 import { environmentFor, lookupFailure, type EnvironmentChoice } from "../environment";
 import { createBackup, type BackupVaultValue } from "../init/backup";
 import { detectProject, isBinaryBackupName, type DetectedProject } from "../init/detect";
@@ -329,6 +329,18 @@ function showValue(decision: Decision): boolean {
   );
 }
 
+/**
+ * The classifier's verdict on a key. A key with a value per environment is
+ * judged by each value: plain text is suggested only when every one would be,
+ * so a production credential behind a localhost dev value still goes to the
+ * vault.
+ */
+function explainKey(key: CollectedKey): ReturnType<typeof explain> {
+  const values = key.environments ? Object.values(key.environments) : [key.value];
+  const verdicts = values.map((value) => explain(key.key, value));
+  return verdicts.find((verdict) => verdict.suggestion !== "plaintext") ?? verdicts[0]!;
+}
+
 function destinationLabel(target: Suggestion, scope: string): string {
   return DESTINATION_CHOICES(scope).find((choice) => choice.value === target)!.label;
 }
@@ -452,7 +464,7 @@ async function decideTargets(
   const decisions: Decision[] = packages.flatMap((input) =>
     input.keys.map((key): Decision => {
       const { scope, label } = input;
-      const { suggestion, reason } = explain(key.key, key.value);
+      const { suggestion, reason } = explainKey(key);
       const base = { key, scope, label, suggestion, vaultEntry: null, keepVault: false, sharedDiffers: false };
       if (options.keepKeys.has(key.key)) return { ...base, target: "plaintext", reason, fixed: true };
       if (options.globalKeys.has(key.key)) return { ...base, target: "global", reason, fixed: true };
@@ -1614,6 +1626,9 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
       let result: number;
       try {
         result = await applyPackage(plan, gitignore, context);
+        if (result === 0 && environmentPlan) {
+          context.vault.setEnvFiles(canonicalRoot(plan.run.detected.root), envFilesOf(plan.run.loaded, environmentPlan));
+        }
       } catch (error) {
         if (!plan.run.label) throw error;
         fail(`${plan.run.label}: ${(error as Error).message}`);

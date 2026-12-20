@@ -76,7 +76,13 @@ export async function planEnvironments(
     if (name === null) unnamed.push(...filesBySuffix.get(suffix)!);
   }
 
-  const split = wouldSplit(runs, mapping);
+  // A suffix no environment can be named after still counts here, under a
+  // stand-in name, so its differing values reach the prompt, where the user
+  // can name it. `#` keeps the stand-in from matching a real environment.
+  const probe: EnvironmentMapping = new Map(
+    [...mapping].map(([suffix, name]) => [suffix, name ?? `#${suffix}`]),
+  );
+  const split = wouldSplit(runs, probe);
   if (split.length === 0) return null;
   const count = split.reduce((n, entry) => n + entry.keys.length, 0);
   const differing = `${count === 1 ? "1 key loads" : `${count} keys load`} a different value per environment`;
@@ -126,6 +132,10 @@ export async function planEnvironments(
     "yes",
   );
   if (answer === "no") return null;
+  if (answer === "yes" && wouldSplit(runs, mapping).length === 0) {
+    info("Only the skipped files differ, so each key keeps one value. To give them an environment, run init again and choose \"Rename or skip some\".");
+    return null;
+  }
 
   if (answer === "rename") {
     for (const suffix of mapping.keys()) {
@@ -173,4 +183,17 @@ export function environmentsClosing(plan: EnvironmentPlan): string {
     `${DEFAULT_ENVIRONMENT} until you pick another: ${cliName()} env use ${example} in a checkout, ` +
     `or KERSTEL_ENV=${example} on a deploy host.`
   );
+}
+
+/**
+ * Where the plan put each of a package's `.env.<suffix>` files, for
+ * `Vault.setEnvFiles`: `uninstall` restores each file from it.
+ */
+export function envFilesOf(loaded: LoadedEnvFile[], plan: EnvironmentPlan): Record<string, string | null> {
+  const files: Record<string, string | null> = {};
+  for (const entry of loaded) {
+    const suffix = envFileSuffix(entry.info.name);
+    if (suffix !== null && plan.mapping.has(suffix)) files[suffix] = plan.mapping.get(suffix) ?? null;
+  }
+  return files;
 }

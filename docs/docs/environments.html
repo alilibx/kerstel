@@ -76,7 +76,7 @@ kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment&#39;s val
 <li><strong>Sync.</strong> Environments don&#39;t sync between your devices yet. A vault that syncs refuses <code>kerstel env add</code>, and <code>kerstel sync setup</code> and <code>sync join</code> refuse a vault with environments. They will sync in a later release.</li>
 <li><strong><code>move</code>.</strong> <code>kerstel move</code> skips a key with a value per environment, and says so.</li>
 </ul>
-<p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
+<p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. A file you renamed during <code>init</code> gets the environment you chose for it. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
 
 </main>
 <footer class="site-footer">

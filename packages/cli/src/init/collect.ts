@@ -163,8 +163,10 @@ export function splitByEnvironment(
     const loadedIn = Object.keys(values);
     if (loadedIn.length === 0) continue;
     // A file already migrated holds a reference, not a value: the key keeps
-    // the one value `collectKeys` chose, and every file points at it.
-    if (Object.values(values).some((value) => parseReference(value, key.key) !== null)) continue;
+    // the one value `collectKeys` chose, and every file points at it. Every
+    // file counts, not only those whose value some environment loads: a
+    // reference in `.env` under a `.env.local` override is still one.
+    if (key.files.some((name) => parseReference(byFile.get(name)!.get(key.key)!, key.key) !== null)) continue;
     const distinct = new Set(Object.values(values));
     const kept = new Set(distinct);
     if (distinct.size === 1 && loadedIn.length === environments.length) {

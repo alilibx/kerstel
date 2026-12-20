@@ -59,6 +59,12 @@ export interface ProjectRecord {
   createdAt: number;
   /** The checkout's `ks env use`, or null. Absent where only the other fields were read. */
   environment?: string | null;
+  /**
+   * Where `init` put each `.env.<suffix>` file's values: suffix to
+   * environment, null for a file it skipped. Empty when it split nothing.
+   * Absent where only the other fields were read.
+   */
+  envFiles?: Record<string, string | null>;
 }
 
 export type AuditAction = "resolve" | "run" | "reveal" | "set" | "remove" | "sync" | "device";
@@ -208,6 +214,8 @@ export interface Vault {
   renameEnvironment(from: string, to: string): void;
   /** Sets or clears (null) a registered checkout's `ks env use`. False when no checkout is registered at `rootPath`. */
   setCheckoutEnvironment(rootPath: string, environment: string | null): boolean;
+  /** Records where `init` put each `.env.<suffix>` file's values for a registered checkout. */
+  setEnvFiles(rootPath: string, files: Record<string, string | null>): void;
   /** The deepest registered checkout containing `dir`, or null. */
   checkoutFor(dir: string): ProjectRecord | null;
   registerProject(name: string, rootPath: string, packageName?: string | null): void;
@@ -452,14 +460,50 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     }
   };
 
-  type RawProject = { name: string; root_path: string; package_name: string | null; created_at: number; environment: string | null };
+  type RawProject = {
+    name: string;
+    root_path: string;
+    package_name: string | null;
+    created_at: number;
+    environment: string | null;
+    env_files: string | null;
+  };
+  const parseEnvFiles = (text: string | null): Record<string, string | null> => {
+    if (text === null) return {};
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+      const out: Record<string, string | null> = {};
+      for (const [suffix, name] of Object.entries(parsed)) {
+        if (typeof name === "string" || name === null) out[suffix] = name;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
   const toProject = (r: RawProject): ProjectRecord => ({
     name: r.name,
     rootPath: r.root_path,
     packageName: r.package_name,
     createdAt: r.created_at,
     environment: r.environment,
+    envFiles: parseEnvFiles(r.env_files),
   });
+  /** Rewrites every checkout's env-file map through `change`, for env rename and rm. */
+  const rewriteEnvFiles = (change: (name: string | null) => string | null): void => {
+    const rows = db
+      .query<{ root_path: string; env_files: string }, []>("SELECT root_path, env_files FROM projects WHERE env_files IS NOT NULL")
+      .all();
+    for (const row of rows) {
+      const files = parseEnvFiles(row.env_files);
+      for (const suffix of Object.keys(files)) files[suffix] = change(files[suffix]!);
+      db.query("UPDATE projects SET env_files = $files WHERE root_path = $root").run({
+        $files: JSON.stringify(files),
+        $root: row.root_path,
+      });
+    }
+  };
 
   type RawSyncRow = { scope: string; key: string; base_rev: number; dirty: number; change: number; conflict: string | Uint8Array | null };
   const toRow = (r: RawSyncRow): SyncRow => ({
@@ -695,6 +739,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         }
         db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
         db.query("UPDATE projects SET environment = NULL WHERE environment = $name").run({ $name: name });
+        rewriteEnvFiles((env) => (env === name ? null : env));
         return rows.map((r) => `${r.scope}/${r.key}`);
       }).immediate();
     },
@@ -704,6 +749,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         db.query("UPDATE environments SET name = $to WHERE name = $from").run({ $from: from, $to: to });
         db.query("UPDATE secrets SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
         db.query("UPDATE projects SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
+        rewriteEnvFiles((env) => (env === from ? to : env));
       })();
     },
 
@@ -715,10 +761,17 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       );
     },
 
+    setEnvFiles(rootPath: string, files: Record<string, string | null>): void {
+      db.query("UPDATE projects SET env_files = $files WHERE root_path = $root").run({
+        $files: Object.keys(files).length > 0 ? JSON.stringify(files) : null,
+        $root: rootPath,
+      });
+    },
+
     checkoutFor(dir: string): ProjectRecord | null {
       const r = db
         .query<RawProject, { $dir: string }>(
-          `SELECT name, root_path, package_name, created_at, environment FROM projects
+          `SELECT name, root_path, package_name, created_at, environment, env_files FROM projects
            WHERE $dir = root_path OR substr($dir, 1, length(root_path) + 1) = root_path || '/'
            ORDER BY length(root_path) DESC LIMIT 1`,
         )
@@ -741,7 +794,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     listProjects(): ProjectRecord[] {
       return db
         .query<RawProject, []>(
-          "SELECT name, root_path, package_name, created_at, environment FROM projects ORDER BY name, root_path",
+          "SELECT name, root_path, package_name, created_at, environment, env_files FROM projects ORDER BY name, root_path",
         )
         .all()
         .map(toProject);
