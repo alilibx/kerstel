@@ -5,6 +5,7 @@ mod kerstel;
 mod links;
 mod notify;
 mod pty;
+mod session;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -72,34 +73,42 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboar
 /// window made on the thread that runs synchronous commands can deadlock.
 #[tauri::command]
 async fn new_window(app: AppHandle, from: WebviewWindow, cwd: Option<String>) -> Result<(), String> {
+    let scale = from.scale_factor().unwrap_or(1.0);
+    let size = from.inner_size().ok().map(|s| s.to_logical::<f64>(scale)).map(|s| (s.width, s.height));
+    let pos = from.outer_position().ok().map(|p| p.to_logical::<f64>(scale)).map(|p| (p.x + 28.0, p.y + 28.0));
+    open_window(&app, size, pos, serde_json::json!({ "cwd": cwd })).map(|_| ())
+}
+
+/// Opens a window like the first, with `start` for its page as `__KT_START__`:
+/// the folder of its first tab, or the tabs to reopen. Call it off the main thread.
+fn open_window(app: &AppHandle, size: Option<(f64, f64)>, pos: Option<(f64, f64)>, start: serde_json::Value) -> Result<WebviewWindow, String> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let mut config = app.config().app.windows.first().cloned().ok_or("no window to copy")?;
     config.label = format!("w-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    config.center = false;
-    let scale = from.scale_factor().unwrap_or(1.0);
-    if let Ok(size) = from.inner_size() {
-        let size = size.to_logical::<f64>(scale);
-        config.width = size.width;
-        config.height = size.height;
+    config.center = pos.is_none();
+    if let Some((w, h)) = size {
+        config.width = w;
+        config.height = h;
     }
-    if let Ok(pos) = from.outer_position() {
-        let pos = pos.to_logical::<f64>(scale);
-        config.x = Some(pos.x + 28.0);
-        config.y = Some(pos.y + 28.0);
+    if let Some((x, y)) = pos {
+        config.x = Some(x);
+        config.y = Some(y);
     }
-    let start = serde_json::json!({ "cwd": cwd });
-    WebviewWindowBuilder::from_config(&app, &config)
+    WebviewWindowBuilder::from_config(app, &config)
         .map_err(|e| e.to_string())?
         .initialization_script(format!("window.__KT_START__ = {start};"))
         .build()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+        .map_err(|e| e.to_string())
 }
 
 /// Quits once the window that asked has checked nothing is running, or the
-/// user chose to quit anyway.
+/// user chose to quit anyway. The other windows first send the changes they
+/// have not saved yet, so each reopens as it was.
 #[tauri::command]
-fn quit_app(app: AppHandle) {
+async fn quit_app(app: AppHandle, window: WebviewWindow) {
+    let session = app.state::<session::Session>();
+    session.flush(&app, window.label());
+    session.quitting();
     app.exit(0);
 }
 
@@ -195,11 +204,23 @@ fn main() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(pty::Sessions::default())
-        // A closed window's shells end with it.
-        .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
+        .manage(session::Session::default())
+        .setup(|app| {
+            app.state::<session::Session>().load(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // A closed window's shells end with it.
+            WindowEvent::Destroyed => {
                 window.state::<pty::Sessions>().kill_owned_by(window.label());
+                window.state::<session::Session>().closed(window.app_handle(), window.label());
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    window.state::<session::Session>().moved(&w);
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
@@ -221,9 +242,18 @@ fn main() {
             links::paths_exist,
             notify::notify,
             notify::show_pane,
+            session::session_save,
+            session::session_restore,
+            session::session_flushed,
         ])
-        .run(tauri::generate_context!())
-        .expect("Kerstel Terminal failed to start");
+        .build(tauri::generate_context!())
+        .expect("Kerstel Terminal failed to start")
+        .run(|app, event| {
+            // Quitting by any road (⌘Q, the last window, the system) keeps every window to reopen.
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                app.state::<session::Session>().quitting();
+            }
+        });
 }
 
 #[cfg(test)]

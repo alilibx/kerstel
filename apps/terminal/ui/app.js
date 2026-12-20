@@ -106,7 +106,11 @@
     if (tab.layout.has(findPane)) closeFind(false);
     for (const p of tab.layout.panes()) p.dispose();
     tab.el.remove();
-    if (!tabs.length) { appWindow.close().catch(() => {}); return; }
+    if (!tabs.length) {
+      // Closing the last tab is a fresh start: nothing of this window reopens.
+      saveNow().finally(() => appWindow.close().catch(() => {}));
+      return;
+    }
     showActive();
   }
 
@@ -176,6 +180,7 @@
       if (cel) cel.style.flex = `${node.sizes[i]} 1 0`;
       sizeBoxes(child);
     });
+    saveSoon(); // a divider moved
   }
 
   /** Marks the focused pane, and the zoomed pane with the splits around it. */
@@ -294,6 +299,7 @@
   // ---------- top bar: where you are, or the tabs once there are two ----------
   let shownTitle = "";
   function renderBar() {
+    saveSoon(); // tabs, names and folders all change through here
     const tab = tabs.active;
     const pane = tab?.layout.focused;
     const multi = tabs.length > 1;
@@ -618,6 +624,7 @@
     quit, // macOS: Quit in the app's menu
     notifyAfter: chooseNotifyAfter,
     showFinished: () => finished?.(),
+    reopen: chooseReopen,
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -756,6 +763,7 @@
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
     ["Show or hide key hints", "hints"], ["Notify after long commands…", "notifyAfter"],
     ["Show the command that finished", "showFinished", null, false, () => finished != null],
+    ["Reopen windows and tabs…", "reopen"],
   ];
   const COMMON = [
     ["List files", "ls -la"], ["Git status", "git status"], ["Git log", "git log --oneline -20"],
@@ -929,14 +937,76 @@
 
   /** macOS ⌘Q: quits, asking first when a program runs in any window. */
   async function quit() {
-    if (await mayClose(null, "in Kerstel Terminal", true)) invoke("quit_app").catch(() => {});
+    if (!(await mayClose(null, "in Kerstel Terminal", true))) return;
+    await saveNow();
+    invoke("quit_app").catch(() => {});
   }
 
   // The window's close button, and closing its last tab. A window with no tabs
   // left has nothing to ask about.
   appWindow.onCloseRequested(async (e) => {
     if (!(await mayClose(everyPane(), "in this window"))) e.preventDefault();
+    else await saveNow(); // kept if it is the last window, so it reopens
   }).catch(() => {});
+
+  // ---------- reopening windows and tabs ----------
+  // A second after each change, this window's tabs go to Rust, which keeps them
+  // with where the window is in session.json. Only folders, splits and names:
+  // never scrollback, output or commands.
+  const reopenOn = () => readPrefs().reopen !== false;
+  let saveTimer = 0, saving = false; // saving: off until this window has its first tabs
+  function saveSoon() {
+    if (!saving) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 1000);
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer);
+    if (!saving || !reopenOn()) return;
+    await invoke("session_save", { tabs: KTSession.snapshot(tabs.tabs, tabs.activeId) }).catch(() => {});
+  }
+
+  /** Opens saved tabs, each pane in its folder with a fresh shell. False when there were none. */
+  async function reopenTabs(saved) {
+    const parsed = KTSession.parse(saved);
+    if (!parsed) return false;
+    const made = [];
+    for (const t of parsed.tabs) {
+      const el = document.createElement("div");
+      el.className = "tabview";
+      $("screen").append(el);
+      const panes = [];
+      const root = KTSession.build(t.tree, (cwd) => {
+        const pane = newPane(cwd || home || "/", el);
+        panes.push(pane);
+        return pane;
+      });
+      const layout = new KTLayout.Layout(panes[0]);
+      layout.root = root;
+      layout.focused = layout.panes()[t.focus] ?? panes[0];
+      const tab = tabs.add(layout);
+      tab.el = el;
+      if (t.name) tabs.rename(tab.id, t.name);
+      made.push(...panes);
+    }
+    tabs.activate(tabs.tabs[parsed.active].id);
+    for (const tab of tabs.tabs) renderLayout(tab);
+    showActive();
+    await Promise.all(made.map((p) => p.start()));
+    return true;
+  }
+
+  function chooseReopen() {
+    const on = reopenOn();
+    openChoice("Reopen windows and tabs when Kerstel Terminal starts", [
+      { label: (on ? "● " : "") + "On", run: () => { savePrefs({ reopen: true }); saveNow(); } },
+      { label: (on ? "" : "● ") + "Off", run: () => {
+        savePrefs({ reopen: false });
+        invoke("session_save", { tabs: null }).catch(() => {}); // forget this window's tabs
+        toast("Kerstel Terminal will start with one tab.");
+      } },
+    ], on ? 0 : 1);
+  }
 
   // ---------- telling you when a long command finishes ----------
   // A command that ran at least `notifyAfter` seconds (10 by default, 0 for
@@ -999,6 +1069,10 @@
   {
     const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
     webview?.listen("show-pane", (e) => showPane(Number(e.payload))).catch(() => {});
+    // Another window is quitting the app: send what changed in the last second.
+    webview?.listen("session-flush", () => {
+      saveNow().finally(() => invoke("session_flushed").catch(() => {}));
+    }).catch(() => {});
     // A command in another window, or another tab, finished while you were here.
     webview?.listen("notify-toast", (e) => {
       const { title, body, label, tag } = e.payload;
@@ -1051,11 +1125,23 @@
   };
 
   // ---------- start ----------
-  // A window opened with ⌘N gets its folder from Rust, in __KT_START__.
+  // A window opened with ⌘N gets its folder from Rust in __KT_START__, and one
+  // reopened at launch gets its tabs there. The first window asks Rust for the
+  // saved session, which it hands out once.
   (async () => {
     try { home = await invoke("home_dir"); } catch {}
     // After a reload of this page, end the shells its earlier load left behind.
     await invoke("pty_reset_window").catch(() => {});
-    await newTab(window.__KT_START__?.cwd || home || "/");
+    const start = window.__KT_START__ ?? {};
+    let saved = start.restore;
+    if (!saved && window.KT.firstWindow) {
+      saved = await invoke("session_restore", { reopen: reopenOn() }).catch(() => null);
+    }
+    let reopened = false;
+    try { reopened = reopenOn() && (await reopenTabs(saved)); }
+    catch (e) { console.error("Could not reopen the saved tabs:", e); } // start fresh instead
+    if (!reopened) await newTab(start.cwd || home || "/");
+    saving = true;
+    saveNow();
   })();
 })();

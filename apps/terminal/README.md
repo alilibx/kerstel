@@ -18,6 +18,9 @@ adds a few quiet helpers:
   when you're in another app, or a message in the window when you're in another tab. Click it to
   go to the pane. It names only the program, never its arguments. Set it with **Notify after long
   commands…** in the palette.
+- **Reopens your windows and tabs**: on launch, each window comes back where it was, with its
+  tabs, their names and splits, and a fresh shell in each pane's folder. Scrollback, output and
+  commands are never saved. Turn it off with **Reopen windows and tabs…** in the palette.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
   folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
   not typing in are dimmed a little.

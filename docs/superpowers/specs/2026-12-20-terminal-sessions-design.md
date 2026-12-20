@@ -120,6 +120,12 @@ When a command that ran for at least the threshold (default 10 seconds, adjustab
 
 On quit, and a few seconds after each change, the app writes `session.json` in its config folder. The file holds each window's size and position, its tabs, their fixed names, their layout trees, and each pane's folder. On launch it reopens all of that, with a fresh shell in each pane in its folder. It never saves scrollback, command output or commands, and never re-runs anything. It can be turned off in Settings ("Reopen windows and tabs", on by default). A folder that no longer exists falls back to home.
 
+- **Which windows.** A window closed while others stay open is forgotten. The last window to close, and every window open when the app quits (⌘Q, or the system ending it), is kept. Closing a window's last tab saves it with no tabs, so the next launch starts fresh, as it does when nothing was saved.
+- **What is saved.** For each window: its position, its size, whether it is maximized, and its tabs. For each tab: its fixed name, which pane has the focus, and the layout tree with each pane's folder. Nothing else, and never a program's title.
+- **When.** The page sends its tabs a second after each change and on close. On ⌘Q the other windows send theirs first, so a change made just before quitting is kept. Rust keeps each window's place as it moves, and writes the file through a temporary file and a rename. A crash keeps the last write.
+- **Reopening.** The first window asks once. It takes the first saved window's place and tabs, and Rust opens the others. A reload gets nothing, so it never opens windows twice. A saved position with no screen under it any more is centred instead. A file that doesn't parse, or a tree that is too deep (8) or too big (32 panes in a tab, 50 tabs), is skipped rather than half-used.
+- **Off.** Until Settings (§9.1) exists, **Reopen windows and tabs…** in the palette turns it on and off.
+
 ### 8.4 Drop a file to paste its path
 
 Dropping files on a pane types their paths, quoted for the shell and separated by spaces, at that pane's prompt. Nothing runs until you press Enter.
