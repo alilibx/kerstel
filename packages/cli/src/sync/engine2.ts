@@ -90,6 +90,22 @@ function rememberSigners(v2: Format2State, list: AccessList): void {
   }
 }
 
+/**
+ * One more trusted version. Owners it names join the signers and sealers. An
+ * owner it drops that did not sign it was removed by another owner, which
+ * only a rotation does: its keys went with it, so neither its records nor
+ * its key seals count any more. One that signed its own leaving (`sync off`)
+ * stays a sealer until the next rotation this device sees.
+ */
+function rememberVersion(v2: Format2State, previous: AccessList | null, signer: string, next: AccessList): void {
+  for (const d of previous?.devices ?? []) {
+    if (entryOf(next, d.id) || d.id === signer) continue;
+    delete v2.signers[d.id];
+    delete v2.sealers[d.id];
+  }
+  rememberSigners(v2, next);
+}
+
 const ownersOf = (list: AccessList): Record<string, string> =>
   Object.fromEntries(list.devices.filter((d) => d.role === "owner").map((d) => [d.id, d.signPub]));
 
@@ -128,15 +144,15 @@ export function sealSliceKeyFor(
   return signSeal(sealed, "slice-key", { vaultId, deviceId: recipient.id, sliceId: slice.id, epoch: slice.epoch }, signer);
 }
 
-/** This device's copy of the directory key, once an owner it trusts is found to have signed it. */
+/** This device's copy of the directory key, and the owner who signed it, once that owner is one it trusts. */
 export function openDirectoryKey(
   wrapped: string,
   encKey: KeyObject,
   context: { vaultId: string; deviceId: string; epoch: number },
   signPubOf: (deviceId: string) => string | undefined,
-): Buffer {
-  const sealed = openSignedSeal(wrapped, "directory-key", { ...context, sliceId: "" }, signPubOf);
-  return openSyncKey(sealed, encKey, context);
+): { key: Buffer; signer: string; signPub: string } {
+  const opened = openSignedSeal(wrapped, "directory-key", { ...context, sliceId: "" }, signPubOf);
+  return { key: openSyncKey(opened.sealed, encKey, context), signer: opened.signer, signPub: opened.signPub };
 }
 
 // ---- The access list and the keys ------------------------------------------------------
@@ -152,9 +168,10 @@ export async function refreshAccessList(ctx: SyncContext): Promise<void> {
   const { versions } = await ctx.client.accessLists(trusted.list.version);
   if (versions.length === 0) return;
   for (const version of versions) {
+    const previous = trusted.list;
     trusted = checkAccessListChain(trusted, [version], ctx.config.vaultId)!;
     v2.accessList = version;
-    rememberSigners(v2, trusted.list);
+    rememberVersion(v2, previous, version.signer, trusted.list);
   }
   if (!entryOf(trusted.list, ctx.config.deviceId)) {
     throw new Error(`This device is no longer in the vault's access list. Run ${cliName()} sync off, then pair it again.`);
@@ -178,9 +195,11 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
   }
   if (res.epoch !== ctx.config.epoch) {
     if (res.sealedKey === null) throw new Error("The server sent no directory key for this device.");
-    // A rotation: from here on only the owners listed now hand out keys.
-    v2.sealers = ownersOf(trustedList(ctx).list);
-    ctx.config.syncKey = openDirectoryKey(res.sealedKey, ctx.config.keys.enc, { vaultId, deviceId, epoch: res.epoch }, ownerKey(ctx));
+    const opened = openDirectoryKey(res.sealedKey, ctx.config.keys.enc, { vaultId, deviceId, epoch: res.epoch }, ownerKey(ctx));
+    // A rotation: from here on only the owners listed now, and the owner who
+    // rotated (it may have left since), hand out keys.
+    v2.sealers = { ...ownersOf(trustedList(ctx).list), [opened.signer]: opened.signPub };
+    ctx.config.syncKey = opened.key;
     ctx.config.epoch = res.epoch;
     rotated = true;
   }
@@ -197,7 +216,7 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
     }
     if (held) rotated = true;
     const context = { vaultId, deviceId, sliceId: s.id, epoch: s.epoch };
-    const key = openSliceKey(openSignedSeal(s.sealedKey, "slice-key", context, signPubOf), ctx.config.keys.enc, context);
+    const key = openSliceKey(openSignedSeal(s.sealedKey, "slice-key", context, signPubOf).sealed, ctx.config.keys.enc, context);
     const name = openSliceName(key, { vaultId, sliceId: s.id, epoch: s.epoch }, s.sealedName);
     if (name === null || parseSliceName(name) === null) {
       throw new Error("A slice's name does not open under its own key. The server may be misbehaving.");
@@ -463,11 +482,14 @@ export async function pull2(ctx: SyncContext, report: SyncReport, full = false):
     for (const row of ctx.vault.sync.rows()) {
       if (row.baseRev === 0 && !row.conflict) continue;
       const ref = refOf(row);
+      // No slice for it at all is absence too: the slice holds no record.
       const id = currentId(ctx, ref);
-      if (id === null || seen.has(id)) continue;
+      if (id !== null && seen.has(id)) continue;
       const local = ctx.vault.getSecret(secretOf(ref), ref.environment);
-      if (!row.conflict && !row.dirty && local === null) {
-        ctx.vault.sync.rebase(ref, 0);
+      if (!row.conflict && local === null) {
+        // Gone on both sides: nothing to settle, and a deletion here has nothing left to delete.
+        if (row.dirty) ctx.vault.sync.adopt(ref, 0, row.change);
+        else ctx.vault.sync.rebase(ref, 0);
         continue;
       }
       plans.push({ kind: "conflict", ref, conflict: { rev: 0, blob: null, counter: row.counter } });
@@ -500,40 +522,76 @@ function sliceKnown(ctx: SyncContext, record: RecordOut): boolean {
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** The server's directory, opened and checked: signed by an owner, and not older than the one this device synced. */
-async function readRemoteDirectory(ctx: SyncContext): Promise<{ rev: number; environments: string[] | null }> {
+/**
+ * The server's directory, opened and checked: signed by an owner, and not
+ * older than the one this device synced. Every format-2 vault has one from
+ * the start, so a missing one is refused, not read as an empty list.
+ */
+async function readRemoteDirectory(ctx: SyncContext): Promise<{ rev: number; environments: string[] }> {
   const v2 = state(ctx);
   const remote = await ctx.client.readDirectory();
+  if (remote.blob === null || remote.rev < 1) {
+    throw new Error("The server sent no environment list for this vault. The server may be misbehaving.");
+  }
   if (remote.rev < v2.directory.rev) {
     throw new Error(`The server sent directory revision ${remote.rev}, older than the ${v2.directory.rev} this device synced. The server may be misbehaving.`);
   }
-  if (remote.blob === null) return { rev: remote.rev, environments: null };
   const directory = openDirectory(ctx.config.syncKey, ctx.config.vaultId, ctx.config.epoch, remote.rev, remote.blob, ownerKey(ctx));
   return { rev: remote.rev, environments: directory.environments };
 }
 
 async function remoteEnvironments(ctx: SyncContext): Promise<string[]> {
-  return (await readRemoteDirectory(ctx)).environments ?? [];
+  return (await readRemoteDirectory(ctx)).environments;
+}
+
+/**
+ * The list after merging three ways (plan decision 8). An environment removed
+ * elsewhere stays while this device has changes in it not yet sent, or open
+ * conflicts: those would be lost.
+ */
+function mergedEnvironments(ctx: SyncContext, remote: string[], local: string[]): string[] {
+  const busy = new Set(ctx.vault.sync.rows().filter((r) => (r.dirty || r.conflict) && r.environment).map((r) => r.environment!));
+  const merged = mergeEnvironments(state(ctx).directory.environments, local, remote);
+  return [...new Set([...merged, ...local.filter((e) => busy.has(e))])].sort();
+}
+
+/**
+ * Makes this vault's environments `environments`, from `local` as read before
+ * the merge. A removed environment's values are backed up inside the same
+ * transaction, and one that gained a change meanwhile stays (`applyEnvironments`).
+ */
+function applyEnvironmentList(ctx: SyncContext, environments: string[], local: string[], report: SyncReport): void {
+  const change = { add: environments.filter((e) => !local.includes(e)), remove: local.filter((e) => !environments.includes(e)) };
+  if (change.add.length === 0 && change.remove.length === 0) return;
+  ctx.vault.sync.applyEnvironments(change, (values) => backup(ctx, values.map((v) => backupValue(v, v.value)), report));
 }
 
 /**
  * Plan decision 8: merges the environment list three ways, writes it back
  * with compare-and-swap when it changed, then applies it here. Values move
- * with their own records, so this changes only which environments exist. An
- * environment removed elsewhere stays while this device has changes in it
- * not yet sent, or open conflicts: those would be lost.
+ * with their own records, so this changes only which environments exist.
  */
 export async function syncDirectory(ctx: SyncContext, report: SyncReport): Promise<void> {
   const v2 = state(ctx);
   const { vaultId } = ctx.config;
   const local = ctx.vault.listEnvironments();
-  const busy = new Set(ctx.vault.sync.rows().filter((r) => (r.dirty || r.conflict) && r.environment).map((r) => r.environment!));
   let synced: { rev: number; environments: string[] } | null = null;
+  let refreshed = false;
   for (let attempt = 1; synced === null; attempt += 1) {
-    const remote = await readRemoteDirectory(ctx);
-    const remoteList = remote.environments ?? [];
-    const merged = [...new Set([...mergeEnvironments(v2.directory.environments, local, remoteList), ...local.filter((e) => busy.has(e))])].sort();
-    if (remote.environments !== null && sameList(merged, remoteList)) {
+    let remote;
+    try {
+      remote = await readRemoteDirectory(ctx);
+    } catch (error) {
+      // Another device may have rotated since this sync fetched the keys.
+      if (refreshed || error instanceof SyncHttpError) throw error;
+      refreshed = true;
+      const epoch = ctx.config.epoch;
+      await refreshTrust(ctx);
+      if (ctx.config.epoch === epoch) throw error;
+      continue;
+    }
+    const merged = mergedEnvironments(ctx, remote.environments, local);
+    if (sameList(merged, remote.environments)) {
       synced = { rev: remote.rev, environments: merged };
       break;
     }
@@ -545,12 +603,7 @@ export async function syncDirectory(ctx: SyncContext, report: SyncReport): Promi
       if (!(error instanceof SyncHttpError && error.code === "vault_moved") || attempt >= ATTEMPTS) throw error;
     }
   }
-  const change = { add: synced.environments.filter((e) => !local.includes(e)), remove: local.filter((e) => !synced!.environments.includes(e)) };
-  const removed: EnvironmentValue[] = [];
-  if (change.add.length > 0 || change.remove.length > 0) {
-    ctx.vault.sync.applyEnvironments(change, (values) => removed.push(...values));
-  }
-  backup(ctx, removed.map((v) => backupValue(v, v.value)), report);
+  applyEnvironmentList(ctx, synced.environments, local, report);
   v2.directory = synced;
   persist(ctx);
 }
@@ -660,10 +713,13 @@ async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<void> 
     const plans: Plan[] = [];
     for (const record of result.conflicts) {
       const s = sent.get(record.id);
+      if (record.blob !== null || !s) continue;
       // A record the server holds without a value: a deletion it kept no copy of.
-      const read =
-        record.blob === null && s ? { ref: s.ref, value: null, counter: s.counter - 1 } : readRecord(ctx, record, report.refused);
-      if (!read) continue;
+      const plan = planRecord(ctx, { ref: s.ref, value: null, counter: s.counter - 1 }, record.rev, true);
+      if (plan) plans.push(plan);
+    }
+    const withBlobs = result.conflicts.filter((r) => r.blob !== null);
+    for (const { record, read } of await readPage(ctx, withBlobs, report, { missingKey: false })) {
       const plan = planRecord(ctx, read, record.rev, true);
       if (plan) plans.push(plan);
     }
@@ -715,7 +771,7 @@ export function settle2(ctx: SyncContext, choices: { ref: SyncKey; keep: "local"
     plans.flatMap((p) => (p.loser === null ? [] : [backupValue(p.ref, p.loser)])),
     report,
   );
-  const replaced: EnvironmentValue[] = [];
+  const backUp = (values: EnvironmentValue[]) => backup(ctx, values.map((v) => backupValue(v, v.value)), report);
   for (const p of plans) {
     if (p.keep === "local") {
       ctx.vault.sync.keepLocal(p.ref, p.conflict.rev, p.conflict.counter ?? 0);
@@ -723,15 +779,27 @@ export function settle2(ctx: SyncContext, choices: { ref: SyncKey; keep: "local"
       if (p.ref.environment === "" && kept !== null) {
         const summary = ctx.vault.describeSecret(secretOf(p.ref));
         if (summary?.environments === null && hasPerEnvironment(ctx, p.ref)) {
-          ctx.vault.makeShared(secretOf(p.ref), kept, (values) => replaced.push(...values));
+          // Backed up inside makeShared's transaction: a backup that fails changes nothing.
+          ctx.vault.makeShared(secretOf(p.ref), kept, backUp);
         }
       }
     } else {
-      ctx.vault.sync.applyRemote(p.ref, p.remote, p.conflict.rev, p.row.change, p.conflict.counter ?? 0);
+      const applied = ctx.vault.sync.applyRemote(p.ref, p.remote, p.conflict.rev, p.row.change, p.conflict.counter ?? 0);
+      if (applied && p.ref.environment === "" && p.remote !== null && hasPerEnvironment(ctx, p.ref)) {
+        // The other device's shared value won: the key is shared again, as
+        // keeping a shared value here makes it, and the per-environment
+        // values go, sent as deletions.
+        const values = ctx.vault
+          .listEnvironments()
+          .flatMap((environment) => {
+            const value = ctx.vault.getSecret(secretOf(p.ref), environment);
+            return value === null ? [] : [{ ...secretOf(p.ref), environment, value }];
+          });
+        backUp(values);
+        for (const v of values) ctx.vault.removeSecret(secretOf(p.ref), v.environment);
+      }
     }
   }
-  // The per-environment values keeping a shared one replaced.
-  backup(ctx, replaced.map((v) => backupValue(v, v.value)), report);
 }
 
 function hasPerEnvironment(ctx: SyncContext, ref: ValueRef): boolean {
@@ -760,7 +828,12 @@ export async function rotate2(ctx: SyncContext, removeDevices: string[], report:
 }
 
 async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: SyncReport): Promise<void> {
-  await syncOnce2(ctx, report);
+  // A pull only, in full, so a record the server dropped shows as a conflict.
+  // No push: a change made here goes out after the rotation, under keys the
+  // removed device never gets (`remove-device` pushes then). Nor is the
+  // environment list written under the old key: the rotation carries it.
+  await refreshTrust(ctx);
+  await pull2(ctx, report, true);
   if (ctx.vault.sync.rows().some((r) => r.conflict !== null)) {
     throw new Error(`Settle the open sync conflicts first: run ${cliName()} sync.`);
   }
@@ -773,32 +846,38 @@ async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: Sy
   // it can't would be dropped: it stops instead.
   const live = new Map<string, { payload: PayloadV2; sliceId: string }>();
   const refused: string[] = [];
+  const cannot = (what: string) =>
+    new Error(`This device can't read or check every record on the server (${what}), and replacing the keys would drop it. Nothing was changed.`);
   let base: number | null = null;
   let since = 0;
   for (;;) {
     const page = await ctx.client.pull(since, true);
     if (page.epoch !== ctx.config.epoch) throw new SyncHttpError(409, "epoch_mismatch", "Another device replaced the keys meanwhile.");
-    base ??= page.head;
+    if (base === null) {
+      base = page.head;
+      // Before reading: a record pushed since the pull may be in a slice this device has no key for yet.
+      if (base !== ctx.config.head) throw new SyncHttpError(409, "vault_moved", "Another device pushed meanwhile.");
+    }
     for (const record of page.records) {
-      if (record.blob === null) {
-        live.delete(record.id);
-        continue;
-      }
+      // Format-2 records always carry a blob, deletions included.
+      if (record.blob === null) throw cannot("a record with no content");
       const read = readRecord(ctx, record, refused);
-      if (!read) {
-        throw new Error(
-          "This device can't read or check every record on the server" +
-            (refused.length > 0 ? ` (${refused[0]})` : "") +
-            ", and replacing the keys would drop it. Nothing was changed.",
-        );
-      }
+      if (!read) throw cannot(refused[0] ?? "a slice it holds no key for");
       if (read.value === null) live.delete(record.id);
       else live.set(record.id, { payload: read.payload, sliceId: record.slice! });
     }
     since = page.records.at(-1)?.rev ?? since;
     if (!page.more) break;
   }
-  if (base !== ctx.config.head) throw new SyncHttpError(409, "vault_moved", "Another device pushed meanwhile.");
+  // Every value this device holds as the server's must be among them: the
+  // server could leave one out of this second read, and the rotation would drop it.
+  for (const row of ctx.vault.sync.rows()) {
+    if (row.baseRev === 0 || row.dirty || row.conflict) continue;
+    const ref = refOf(row);
+    if (ctx.vault.getSecret(secretOf(ref), ref.environment) === null) continue;
+    const id = currentId(ctx, ref);
+    if (id === null || !live.has(id)) throw cannot(`${ref.scope}/${ref.key}${ref.environment ? ` in ${ref.environment}` : ""} is missing`);
+  }
 
   const current = trustedList(ctx);
   for (const id of removeDevices) {
@@ -830,10 +909,11 @@ async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: Sy
   const epoch = ctx.config.epoch + 1;
   const dirKey = generateSyncKey();
   const newSlices: SliceState[] = v2.slices.map((s) => ({ ...s, epoch: s.epoch + 1, key: generateKey() }));
-  // The directory this sync merged. One another device wrote since would be lost.
+  // The environment list, merged here and carried by the rotation under the
+  // new key. The server refuses it if another device writes one meanwhile.
   const directory = await readRemoteDirectory(ctx);
-  if (directory.rev !== v2.directory.rev) throw new SyncHttpError(409, "vault_moved", "Another device changed the environments meanwhile.");
-  const environments = directory.environments ?? ctx.vault.listEnvironments();
+  const localEnvironments = ctx.vault.listEnvironments();
+  const environments = mergedEnvironments(ctx, directory.environments, localEnvironments);
 
   const records: { id: string; slice: string; blob: string; ref: ValueRef }[] = [];
   for (const { payload, sliceId } of live.values()) {
@@ -874,8 +954,10 @@ async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: Sy
     v2.accessList = signedList;
     v2.directory = { rev: directory.rev + 1, environments };
     v2.sealers = ownersOf(nextList);
+    for (const id of removeDevices) delete v2.signers[id];
     writeSync(ctx.vault, ctx.dataKey, ctx.config);
   });
+  applyEnvironmentList(ctx, environments, localEnvironments, report);
 }
 
 /**
@@ -977,9 +1059,10 @@ export async function joinedAccessList(
   rememberSigners(v2, list);
   let trusted: TrustedAccessList = { list, hash: accessListHash(first.body) };
   for (const version of versions.slice(start + 1)) {
+    const previous = trusted.list;
     trusted = checkAccessListChain(trusted, [version], vaultId)!;
     v2.accessList = version;
-    rememberSigners(v2, trusted.list);
+    rememberVersion(v2, previous, version.signer, trusted.list);
   }
   return v2;
 }
@@ -1120,8 +1203,11 @@ async function upgradeOnce(ctx: SyncContext, report: SyncReport, pullV1: (ctx: S
   const revs = new Map(records.map((r, i) => [idOf(r.ref), first + 1 + i]));
   ctx.vault.transaction(() => {
     // Dirty rows stay dirty: a change not pushed yet goes out under format 2.
-    // Their counter stays 0, so the next push is write 1, which no device refuses.
-    for (const row of ctx.vault.sync.rows()) ctx.vault.sync.rebase(row, revs.get(idOf(refOf(row))) ?? 0);
+    // A value the upgrade sent is write 1, so the next write here is 2.
+    for (const row of ctx.vault.sync.rows()) {
+      const rev = revs.get(idOf(refOf(row)));
+      ctx.vault.sync.rebase(row, rev ?? 0, rev === undefined ? 0 : 1);
+    }
     ctx.config.syncKey = dirKey;
     ctx.config.epoch = result.epoch;
     ctx.config.head = result.head;
@@ -1151,6 +1237,7 @@ export async function adoptUpgrade(ctx: SyncContext, keys: KeysResponse, report:
   const first = versions[0];
   if (!first || first.version !== 1) throw refuse("the server sent no first access list");
   const upgradeEpoch = oldEpoch + 1;
+  if (keys.epoch < upgradeEpoch) throw refuse("the server sent keys from before it");
   const expected = upgradeProof(oldKey, vaultId, upgradeEpoch, accessListHash(first.body));
   if (!same(Buffer.from(expected), Buffer.from(keys.upgradeProof))) throw refuse("its proof does not check out under this device's key");
   let trusted: TrustedAccessList;
@@ -1165,16 +1252,20 @@ export async function adoptUpgrade(ctx: SyncContext, keys: KeysResponse, report:
   const v2: Format2State = { slices: [], accessList: first, directory: { rev: 0, environments: [] }, signers: {}, sealers: {} };
   rememberSigners(v2, trusted.list);
   for (const version of versions.slice(1)) {
+    const previous = trusted.list;
     try {
       trusted = checkAccessListChain(trusted, [version], vaultId)!;
     } catch {
       throw refuse("a later access list does not follow the first");
     }
     v2.accessList = version;
-    rememberSigners(v2, trusted.list);
+    rememberVersion(v2, previous, version.signer, trusted.list);
   }
   if (!entryOf(trusted.list, deviceId)) throw new Error(`This device is no longer in the vault's access list. Run ${cliName()} sync off, then pair it again.`);
-  const dirKey = openDirectoryKey(keys.sealedKey, ctx.config.keys.enc, { vaultId, deviceId, epoch: keys.epoch }, (id) => v2.sealers[id]);
+  const opened = openDirectoryKey(keys.sealedKey, ctx.config.keys.enc, { vaultId, deviceId, epoch: keys.epoch }, (id) => v2.sealers[id]);
+  const dirKey = opened.key;
+  // As after any rotation: only the owners listed now, and the one that sealed this key, hand out keys.
+  v2.sealers = { ...ownersOf(trusted.list), [opened.signer]: opened.signPub };
 
   ctx.vault.transaction(() => {
     // Format-1 conflicts are sealed with the old key; format 2 keeps the value under the data key.

@@ -148,7 +148,7 @@ describe("signed key seals", () => {
     const key = generateKey();
     const sealed = sealSliceKey(key, publicKeyOf(recipient.keys.enc), context);
     const wrapped = signSeal(sealed, "slice-key", context, { deviceId: owner.deviceId, key: owner.keys.sign });
-    expect(openSliceKey(openSignedSeal(wrapped, "slice-key", context, knows), recipient.keys.enc, context).equals(key)).toBe(true);
+    expect(openSliceKey(openSignedSeal(wrapped, "slice-key", context, knows).sealed, recipient.keys.enc, context).equals(key)).toBe(true);
     // Anyone can seal a key to a public key: unsigned, or signed by a stranger, it is refused.
     expect(() => openSignedSeal(sealed, "slice-key", context, knows)).toThrow(/not signed/);
     const stranger = generateDeviceKeys();

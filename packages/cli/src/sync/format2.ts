@@ -97,16 +97,16 @@ export function signSeal(sealed: string, purpose: SealPurpose, context: SealSigC
 }
 
 /**
- * The seal inside a signed wrapper, once its signature checks out against
- * the signer's key, which `signPubOf` looks up among the owners this device
- * trusts. Throws otherwise.
+ * The seal inside a signed wrapper, and who signed it, once its signature
+ * checks out against the signer's key, which `signPubOf` looks up among the
+ * owners this device trusts. Throws otherwise.
  */
 export function openSignedSeal(
   wrapped: string,
   purpose: SealPurpose,
   context: SealSigContext,
   signPubOf: (deviceId: string) => string | undefined,
-): string {
+): { sealed: string; signer: string; signPub: string } {
   let envelope: { k?: unknown; s?: unknown; g?: unknown };
   try {
     envelope = JSON.parse(Buffer.from(wrapped, "base64url").toString("utf8"));
@@ -127,7 +127,7 @@ export function openSignedSeal(
     }
   }
   if (!holds) throw new Error("A key the server sent is not signed by an owner of this vault. The server may be misbehaving.");
-  return k;
+  return { sealed: k, signer: s, signPub: signPub! };
 }
 
 // ---- Slice names ----------------------------------------------------------------

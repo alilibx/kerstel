@@ -187,13 +187,15 @@ export interface SyncTable {
    * device's revision, still dirty, and past its write counter (format 2).
    */
   keepLocal(ref: SyncKey, rev: number, counter?: number): void;
-  /** Moves a row to the revision a key rotation gave its record, leaving `dirty` as it is. */
-  rebase(ref: SyncKey, rev: number): void;
+  /** Moves a row to the revision a key rotation gave its record, leaving `dirty` as it is; the counter rises to `counter`. */
+  rebase(ref: SyncKey, rev: number, counter?: number): void;
   /**
    * Format 2: adds and removes environments as the synced directory says. A
    * name that goes takes its values and their sync rows with it, untracked:
-   * the device that removed it sends the deletions. `keep` gets the values
-   * first, inside the transaction, for a backup.
+   * the device that removed it sends the deletions. One holding a change not
+   * yet sent, or an open conflict, stays: checked inside the transaction, so
+   * a write made meanwhile is never lost. `keep` gets the values first,
+   * inside the transaction, so a backup that fails changes nothing.
    */
   applyEnvironments(change: { add: string[]; remove: string[] }, keep?: (removed: EnvironmentValue[]) => void): void;
   /** Forget every row: sync is off. */
@@ -570,13 +572,15 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
   const sync: SyncTable = {
     enabled: syncOn,
     trackAll() {
+      // Immediate, as every read-then-write here: a deferred one that upgrades
+      // to a write lock fails at once with SQLITE_BUSY instead of waiting.
       db.transaction(() => {
         db.exec(
           `INSERT INTO sync_state (scope, key, environment, base_rev, dirty, change, conflict)
            SELECT scope, key, environment, 0, 1, 1, NULL FROM secrets WHERE true
            ON CONFLICT(scope, key, environment) DO UPDATE SET dirty = 1, change = change + 1`,
         );
-      })();
+      }).immediate();
     },
     rows() {
       return db
@@ -639,8 +643,12 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         record("sync", { scope: ref.scope, key: ref.key }, ref.environment || null);
       }).immediate();
     },
-    rebase(ref, rev) {
-      db.query(`UPDATE sync_state SET base_rev = $rev WHERE ${MATCH}`).run({ ...where(ref), $rev: rev });
+    rebase(ref, rev, counter = 0) {
+      db.query(`UPDATE sync_state SET base_rev = $rev, counter = MAX(counter, $counter) WHERE ${MATCH}`).run({
+        ...where(ref),
+        $rev: rev,
+        $counter: counter,
+      });
     },
     applyEnvironments(change, keep) {
       actor.chain(); // spawns ps on first use: never while holding the write lock
@@ -649,7 +657,9 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         for (const name of change.add) {
           db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({ $name: name, $ts: now() });
         }
-        const removing = change.remove.filter((n) => current.includes(n));
+        const busy = (name: string) =>
+          db.query("SELECT 1 FROM sync_state WHERE environment = $env AND (dirty = 1 OR conflict IS NOT NULL)").get({ $env: name }) !== null;
+        const removing = change.remove.filter((n) => current.includes(n) && !busy(n));
         if (keep) {
           keep(
             removing.flatMap((name) =>
@@ -1016,7 +1026,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     },
 
     transaction<T>(work: () => T): T {
-      return db.transaction(work)();
+      return db.transaction(work).immediate();
     },
 
     deleteMeta(key: string): void {

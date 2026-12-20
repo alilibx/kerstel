@@ -69,7 +69,7 @@ import { syncTimer, type EnsureResult, type SyncTimer, type TimerStatus } from "
 import type { SecretRef } from "../reference";
 import { vaultPath } from "../paths";
 import { cliName } from "../ui/cli-name";
-import type { Vault } from "../vault/store";
+import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
@@ -837,17 +837,19 @@ async function settleConflicts(
   const shown = (value: string | null) =>
     value === null ? "deleted" : options.reveal ? value : `${plural(value.length, "character")}`;
   // Every answer first; then one backup of every losing value, then the changes.
-  const choices: { ref: SecretRef; keep: "local" | "remote" }[] = [];
+  const choices: { ref: SyncKey; keep: "local" | "remote" }[] = [];
   const keptRevealed: number[] = [];
   for (const ref of conflicts) {
     const row = sync.vault.sync.row(ref)!;
-    const local = sync.vault.getSecret(ref);
+    const environment = ref.environment ?? "";
+    const local = sync.vault.getSecret({ scope: ref.scope, key: ref.key }, environment);
     const remote = conflictValue(sync, ref, row.conflict!);
     // --reveal puts values in the labels below: log the reveal before it is on screen.
     // One row per conflict, however many of its two values are shown.
-    const revealRow = options.reveal && (local !== null || remote !== null) ? sync.vault.record("reveal", ref) : null;
+    const revealRow = options.reveal && (local !== null || remote !== null) ? sync.vault.record("reveal", ref, environment || null) : null;
+    const where = environment ? `${ref.scope}, in ${environment}` : ref.scope;
     const answer = await prompter.select(
-      `${bold(ref.key)} (${ref.scope}) was changed on this device and another one. Which value stays?`,
+      `${bold(ref.key)} (${where}) was changed on this device and another one. Which value stays?`,
       [
         { value: "local", label: `This device (${shown(local)})` },
         { value: "remote", label: `The other device (${shown(remote)})` },
@@ -1406,7 +1408,7 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       deviceId,
       epoch: sealed.epoch,
       syncKey: joined
-        ? openDirectoryKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }, (id) => joined!.sealers[id])
+        ? openDirectoryKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }, (id) => joined!.sealers[id]).key
         : openSyncKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
       keys,
       head: 0,
