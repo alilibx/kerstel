@@ -6,11 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 
 /// Bigger than any real window's tabs: a page sending more is refused.
 const MAX_STATE: usize = 256 * 1024;
@@ -45,6 +46,9 @@ pub struct Session {
     /// Set once the app is quitting: windows that close then are still reopened.
     quitting: AtomicBool,
     path: Mutex<Option<PathBuf>>,
+    /// While quitting: the windows still sending their last changes.
+    flushing: Mutex<HashSet<String>>,
+    flushed: Condvar,
 }
 
 /// True when saved tabs hold at least one tab.
@@ -104,6 +108,29 @@ impl Session {
             entry.1.tabs = tabs;
         }
         at.apply(&mut entry.1);
+    }
+
+    /// Keeps a reopened window as it was saved, before it is maximized: asking
+    /// the window now could read its maximized size as the one to go back to.
+    fn seed(&self, window: &WebviewWindow, saved: Saved) {
+        let order = self.next.fetch_add(1, Ordering::Relaxed);
+        self.open.lock().unwrap().insert(window.label().to_string(), (order, saved));
+    }
+
+    /// Asks every window but `except` to send the changes it has not sent yet,
+    /// and waits for them, a second and a half at most. Call it off the main
+    /// thread, which runs the windows' answers.
+    pub fn flush(&self, app: &AppHandle, except: &str) {
+        let labels: HashSet<String> = app.webview_windows().into_keys().filter(|l| l != except).collect();
+        if labels.is_empty() {
+            return;
+        }
+        *self.flushing.lock().unwrap() = labels.clone();
+        for label in &labels {
+            let _ = app.emit_to(label.as_str(), "session-flush", ());
+        }
+        let waiting = self.flushing.lock().unwrap();
+        let _ = self.flushed.wait_timeout_while(waiting, Duration::from_millis(1500), |w| !w.is_empty());
     }
 
     /// A window moved or changed size: remember where it is, for when it closes.
@@ -186,6 +213,19 @@ pub fn position(app: &AppHandle, saved: &Saved) -> Option<(f64, f64)> {
     }
 }
 
+/// Where a window of `size` (or its own size) sits in the middle of the main screen.
+fn centred(window: &WebviewWindow, size: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let screen = window.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten())?;
+    let scale = screen.scale_factor();
+    let at = screen.position().to_logical::<f64>(scale);
+    let area = screen.size().to_logical::<f64>(scale);
+    let (w, h) = match size {
+        Some(size) => size,
+        None => window.outer_size().ok().map(|s| s.to_logical::<f64>(window.scale_factor().unwrap_or(1.0))).map(|s| (s.width, s.height))?,
+    };
+    Some((at.x + ((area.width - w) / 2.0).max(0.0), at.y + ((area.height - h) / 2.0).max(0.0)))
+}
+
 /// A window's page sends its tabs here, a second or so after each change.
 #[tauri::command]
 pub fn session_save(state: tauri::State<'_, Session>, window: WebviewWindow, tabs: Value) -> Result<(), String> {
@@ -195,6 +235,15 @@ pub fn session_save(state: tauri::State<'_, Session>, window: WebviewWindow, tab
     state.put(&window, Some(tabs));
     state.save();
     Ok(())
+}
+
+/// A window answered `flush`: it has sent its changes, or had none to send.
+#[tauri::command]
+pub fn session_flushed(state: tauri::State<'_, Session>, window: WebviewWindow) {
+    let mut waiting = state.flushing.lock().unwrap();
+    if waiting.remove(window.label()) && waiting.is_empty() {
+        state.flushed.notify_all();
+    }
 }
 
 /// Called once by the first window at launch. With `reopen`, opens the other
@@ -212,28 +261,35 @@ pub async fn session_restore(app: AppHandle, window: WebviewWindow, reopen: bool
         return None;
     }
     let first = left.next()?;
-    if first.width >= 200.0 && first.height >= 120.0 {
-        let _ = window.set_size(LogicalSize::new(first.width, first.height));
+    let size = (first.width >= 200.0 && first.height >= 120.0).then_some((first.width, first.height));
+    if let Some((w, h)) = size {
+        let _ = window.set_size(LogicalSize::new(w, h));
     }
-    if let Some((x, y)) = position(&app, &first) {
+    // Its screen gone, it goes in the middle of the main one, like the others.
+    // Worked out here: `center()` would use its size from before `set_size`.
+    let at = position(&app, &first);
+    if let Some((x, y)) = at.or_else(|| centred(&window, size)) {
         let _ = window.set_position(LogicalPosition::new(x, y));
     }
+    let tabs = first.tabs.clone();
+    state.seed(&window, Saved { x: at.map(|p| p.0), y: at.map(|p| p.1), ..first.clone() });
     if first.maximized {
         let _ = window.maximize();
     }
-    state.put(&window, Some(first.tabs.clone()));
     for saved in left {
         let start = serde_json::json!({ "restore": saved.tabs });
         let size = (saved.width >= 200.0 && saved.height >= 120.0).then_some((saved.width, saved.height));
-        if let Ok(w) = crate::open_window(&app, size, position(&app, &saved), start) {
-            if saved.maximized {
+        let at = position(&app, &saved);
+        if let Ok(w) = crate::open_window(&app, size, at, start) {
+            let maximized = saved.maximized;
+            state.seed(&w, Saved { x: at.map(|p| p.0), y: at.map(|p| p.1), ..saved });
+            if maximized {
                 let _ = w.maximize();
             }
-            state.put(&w, Some(saved.tabs));
         }
     }
     state.save();
-    Some(first.tabs)
+    Some(tabs)
 }
 
 #[cfg(test)]

@@ -102,10 +102,13 @@ fn open_window(app: &AppHandle, size: Option<(f64, f64)>, pos: Option<(f64, f64)
 }
 
 /// Quits once the window that asked has checked nothing is running, or the
-/// user chose to quit anyway.
+/// user chose to quit anyway. The other windows first send the changes they
+/// have not saved yet, so each reopens as it was.
 #[tauri::command]
-fn quit_app(app: AppHandle) {
-    app.state::<session::Session>().quitting();
+async fn quit_app(app: AppHandle, window: WebviewWindow) {
+    let session = app.state::<session::Session>();
+    session.flush(&app, window.label());
+    session.quitting();
     app.exit(0);
 }
 
@@ -241,6 +244,7 @@ fn main() {
             notify::show_pane,
             session::session_save,
             session::session_restore,
+            session::session_flushed,
         ])
         .build(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start")

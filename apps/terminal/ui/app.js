@@ -1069,6 +1069,10 @@
   {
     const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
     webview?.listen("show-pane", (e) => showPane(Number(e.payload))).catch(() => {});
+    // Another window is quitting the app: send what changed in the last second.
+    webview?.listen("session-flush", () => {
+      saveNow().finally(() => invoke("session_flushed").catch(() => {}));
+    }).catch(() => {});
     // A command in another window, or another tab, finished while you were here.
     webview?.listen("notify-toast", (e) => {
       const { title, body, label, tag } = e.payload;
