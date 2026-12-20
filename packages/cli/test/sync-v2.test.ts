@@ -37,8 +37,15 @@ function server(formats: number[] | null = null) {
     clock,
     db,
     formats,
+    /** Every request, as `METHOD /path`, for tests that check what was sent when. */
+    requests: [] as string[],
+    /** Lets a test play a hostile server: rewrites a response before the client sees it. */
+    hook: null as ((request: Request, response: Response) => Promise<Response>) | null,
     fetch: (async (request) => {
+      const url = new URL(request.url);
+      s.requests.push(`${request.method} ${url.pathname}${url.search}`);
       const response = await app.fetch(request, "127.0.0.1");
+      if (s.hook) return s.hook(request, response);
       if (s.formats === null || !new URL(request.url).pathname.endsWith("/v1/health") || !response.ok) return response;
       return Response.json({ ...((await response.json()) as object), formats: s.formats });
     }) as Fetch,
@@ -404,6 +411,98 @@ describe("format 2", () => {
     expect(s.db.query("SELECT epoch FROM vaults").get()).toEqual({ epoch: 1 });
   });
 
+  test("a missing environment list is refused, not read as an empty one", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    s.hook = async (request, response) =>
+      request.method === "GET" && new URL(request.url).pathname.endsWith("/directory") ? Response.json({ rev: 9, blob: null }) : response;
+    const res = await run(a, s, []);
+    expect(res.code).not.toBe(0);
+    expect(res.out).toContain("no environment list");
+    expect(a.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod")])).toEqual([["dev", "prod"], "postgres://prod-canary"]);
+    expect(s.db.query("SELECT rev FROM directories").get()).toEqual({ rev: 1 });
+  });
+
+  test("remove-device sends this device's changes only under the new keys", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s, "second");
+    a.with((v) => {
+      v.setSecret(DB, "postgres://prod-after", "prod");
+      v.addEnvironment("qa");
+      v.setSecret(DB, "postgres://qa-canary", "qa");
+    });
+    s.requests.length = 0;
+    expect((await run(a, s, ["remove-device", "second"])).code).toBe(0);
+    const rotation = s.requests.findIndex((r) => r.startsWith("POST ") && r.endsWith("/epochs"));
+    expect(rotation).toBeGreaterThan(-1);
+    const writes = (from: number, to: number) =>
+      s.requests.slice(from, to).filter((r) => /^(POST|PUT) .*\/(records|slices|directory)$/.test(r));
+    expect(writes(0, rotation)).toEqual([]);
+    expect(writes(rotation + 1, s.requests.length).length).toBeGreaterThan(0);
+    // Every record and slice is at the new epoch, the qa slice too.
+    expect(s.db.query("SELECT DISTINCT epoch FROM slices ORDER BY epoch").all()).toEqual([{ epoch: 1 }, { epoch: 2 }]);
+    const c = device();
+    await pair(a, c, s, "third");
+    expect(c.with((v) => [v.getSecret(DB, "prod"), v.getSecret(DB, "qa")])).toEqual(["postgres://prod-after", "postgres://qa-canary"]);
+  });
+
+  test("a rotation stops when the server leaves a value out of its second read", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    let fullReads = 0;
+    s.hook = async (request, response) => {
+      const url = new URL(request.url);
+      if (request.method !== "GET" || !url.pathname.endsWith("/records") || url.searchParams.get("full") !== "1") return response;
+      fullReads += 1;
+      if (fullReads < 2) return response;
+      const page = (await response.json()) as { records: unknown[] };
+      return Response.json({ ...page, records: page.records.slice(1) });
+    };
+    const res = await run(a, s, ["remove-device", "second"]);
+    expect(res.code).not.toBe(0);
+    expect(res.out).toContain("Nothing was changed");
+    expect(s.db.query("SELECT epoch FROM vaults").get()).toEqual({ epoch: 1 });
+  });
+
+  test("the owner that rotated can leave, and the others still trust the keys it sealed", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    const c = device();
+    await pair(a, b, s, "second");
+    await pair(a, c, s, "third");
+    expect((await run(a, s, ["remove-device", "third"])).code).toBe(0);
+    expect((await run(a, s, ["off"])).code).toBe(0);
+    const res = await run(b, s, []);
+    expect(res.code).toBe(0);
+    expect(b.with((v) => v.getSecret(DB, "prod"))).toBe("postgres://prod-canary");
+    b.with((v) => v.setSecret(DB, "postgres://prod-from-b", "prod"));
+    expect((await run(b, s, [])).code).toBe(0);
+  });
+
+  test("keeping the other device's shared value makes the key shared again", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    a.with((v) => v.makePerEnvironment(PORT, ["dev", "prod"]));
+    b.with((v) => v.setSecret(PORT, "4000"));
+    expect((await run(b, s, [])).code).toBe(0);
+    const synced = await run(a, s, []);
+    expect(synced.code).toBe(1);
+    expect(synced.out).toContain("ks:app/PORT");
+    const settled = await run(a, s, ["--keep", "remote"]);
+    expect(settled.code).toBe(0);
+    expect(a.with((v) => [v.getSecret(PORT), v.getSecret(PORT, "dev"), v.getSecret(PORT, "prod")])).toEqual(["4000", null, null]);
+    expect(settled.out).not.toContain("3000");
+    expect((await run(b, s, [])).code).toBe(0);
+    expect(b.with((v) => [v.getSecret(PORT), v.getSecret(PORT, "dev"), v.getSecret(PORT, "prod")])).toEqual(["4000", null, null]);
+  });
+
   test("a server that speaks only format 1 can't take a vault with environments", async () => {
     const s = server([1]);
     const a = device();
@@ -450,6 +549,14 @@ describe("the upgrade from format 1", () => {
     expect((await run(b, s, [])).code).toBe(0);
     expect(b.with((v) => loadSync(v, b.key)!.v2)).not.toBeNull();
 
+    // A value the upgrade carried, changed on the device that upgraded: write 2, which b takes.
+    a.with((v) => v.setSecret(PORT, "4000"));
+    expect((await run(a, s, [])).code).toBe(0);
+    const pulled = await run(b, s, []);
+    expect(pulled.code).toBe(0);
+    expect(pulled.out).not.toContain("another value");
+    expect(b.with((v) => v.getSecret(PORT))).toBe("4000");
+
     // Environments now travel.
     a.with((v) => {
       v.addEnvironment("prod");
@@ -457,6 +564,31 @@ describe("the upgrade from format 1", () => {
     });
     expect((await run(a, s, [])).code).toBe(0);
     expect((await run(b, s, [])).code).toBe(0);
-    expect(b.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod"), v.getSecret(PORT)])).toEqual([["prod"], "postgres://prod-canary", "3000"]);
+    expect(b.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod"), v.getSecret(PORT)])).toEqual([["prod"], "postgres://prod-canary", "4000"]);
+  });
+});
+
+describe("the upgrade, then a rotation", () => {
+  test("a format-1 device that missed both follows, trusting only the owners left", async () => {
+    const s = server([1]);
+    const a = device();
+    a.with((v) => v.setSecret(PORT, "3000"));
+    expect((await run(a, s, ["setup", SERVER, "--yes"], "first")).code).toBe(0);
+    const b = device();
+    const c = device();
+    await pair(a, b, s, "second");
+    await pair(a, c, s, "third");
+    s.formats = null;
+    expect((await run(a, s, ["upgrade"])).code).toBe(0);
+    expect((await run(a, s, ["remove-device", "third"])).code).toBe(0);
+    expect(s.db.query("SELECT epoch FROM vaults").get()).toEqual({ epoch: 3 });
+
+    const res = await run(b, s, []);
+    expect(res.code).toBe(0);
+    const v2 = b.with((v) => loadSync(v, b.key)!.v2!);
+    const cId = c.with((v) => loadSync(v, c.key)!.deviceId);
+    expect(Object.keys(v2.sealers)).not.toContain(cId);
+    expect(Object.keys(v2.signers)).not.toContain(cId);
+    expect(b.with((v) => v.getSecret(PORT))).toBe("3000");
   });
 });
