@@ -306,10 +306,15 @@ export function createFormat2(ctx: Format2Context) {
       slices.map((s) => s.id),
       "slices",
     );
+    // Slice IDs come from the directory key, so a device that missed a
+    // rotation would make a second slice under a name that already has one.
+    const keyEpoch = count(body.keyEpoch, "keyEpoch");
     const vaultId = caller.vault_id;
     db.transaction(() => {
       const { list } = latest(vaultId);
       if (entryOf(list, caller.id)?.role !== "owner") fail(403, "forbidden", "Only an owner can create a slice.");
+      const vault = db.query<{ epoch: number }, [string]>("SELECT epoch FROM vaults WHERE id = ?").get(vaultId)!;
+      if (keyEpoch !== vault.epoch) fail(409, "epoch_mismatch", `The vault's keys are at epoch ${vault.epoch}. Fetch them and try again.`);
       const existing = new Set(slicesOf(vaultId).map((s) => s.id));
       if (existing.size + slices.length > LIMITS.slicesPerVault) {
         fail(413, "vault_full", `A vault holds at most ${LIMITS.slicesPerVault} slices.`);

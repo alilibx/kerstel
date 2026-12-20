@@ -60,6 +60,7 @@ const v2 = (d: Device, method: string, path: string, payload?: unknown) => d.cal
 
 async function createSlice(owner: Device, readers: Device[], id = newId()): Promise<string> {
   const res = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+    keyEpoch: 1,
     slices: [{ id, epoch: 1, sealedName: blob(40), sealedKeys: Object.fromEntries(readers.map((d) => [d.id, blob(80)])) }],
   });
   if (res.status !== 201) throw new Error(`slice: ${res.status} ${await res.text()}`);
@@ -138,15 +139,22 @@ describe("slices, push and pull", () => {
   test("a slice's key must be sealed to exactly the owners", async () => {
     const { owner } = await v2Vault();
     const res = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+      keyEpoch: 1,
       slices: [{ id: newId(), epoch: 1, sealedName: blob(40), sealedKeys: {} }],
     });
     expect(res.status).toBe(409);
     const id = await createSlice(owner, [owner]);
     const again = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+      keyEpoch: 1,
       slices: [{ id, epoch: 1, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } }],
     });
     expect(again.status).toBe(409);
     expect((await body(again)).error).toBe("exists");
+    const stale = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+      keyEpoch: 0,
+      slices: [{ id: newId(), epoch: 1, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } }],
+    });
+    expect((await body(stale)).error).toBe("epoch_mismatch");
     const keys = await body(await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/keys`));
     expect(keys.slices.map((s: { id: string }) => s.id)).toEqual([id]);
     expect(keys.sealedKey).toEqual(expect.any(String));
@@ -211,6 +219,7 @@ describe("devices and the access list", () => {
 
     // A new slice must now be sealed to both owners.
     const res2 = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+      keyEpoch: 1,
       slices: [{ id: newId(), epoch: 1, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } }],
     });
     expect(res2.status).toBe(409);
@@ -243,6 +252,7 @@ describe("devices and the access list", () => {
     expect(keys.slices).toHaveLength(2);
     expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/directory`)).status).toBe(403);
     const slice = await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/slices`, {
+      keyEpoch: 1,
       slices: [{ id: newId(), epoch: 1, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } }],
     });
     expect(slice.status).toBe(403);

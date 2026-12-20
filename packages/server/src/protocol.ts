@@ -294,6 +294,13 @@ export interface SliceInput {
   sealedKeys: Record<string, string>;
 }
 
+/** Format 2: `POST /slices`. */
+export interface CreateSlicesBody {
+  /** The vault's key epoch the caller holds: slice IDs come from that epoch's directory key. */
+  keyEpoch: number;
+  slices: SliceInput[];
+}
+
 /** Format 2: a slice whose key is sealed to the caller. */
 export interface SliceOut {
   id: string;

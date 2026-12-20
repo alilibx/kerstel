@@ -36,7 +36,7 @@ Two PRs, stacked on part A1 (#136):
 | `GET /records` | each record gains `slice`, `sliceEpoch` and `gone`; only slices the caller's grants cover |
 | `POST /records` | each record names its `slice` and `sliceEpoch`, has a blob, may say `gone`; only slices the caller may write; slice epoch must be current |
 | `GET /keys` | adds `slices: [{ id, epoch, sealedName, sealedKey }]` sealed to the caller, and the `upgradeProof` of an upgraded vault |
-| `POST /slices` | new slices with their names and keys sealed to the owners |
+| `POST /slices` | new slices with their names and keys sealed to the owners, and the `keyEpoch` the caller holds (409 `epoch_mismatch` after a rotation it missed, since slice IDs come from the directory key) |
 | `GET /access-lists?since=n`, `GET /directory`, `PUT /directory` | new |
 | `POST /devices` | adds `accessList` and `sliceKeys` for the new device |
 | `DELETE /devices/:self` | adds `accessList` without the device |
