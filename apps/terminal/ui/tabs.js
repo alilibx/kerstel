@@ -6,7 +6,7 @@
 
   class TabList {
     constructor() {
-      /** @type {{ id: number, pane: any, name: string, activity: null | "ok" | "bad" }[]} */
+      /** @type {{ id: number, layout: any, name: string, activity: null | "ok" | "bad" }[]} */
       this.tabs = [];
       this.activeId = null;
       this.seq = 0;
@@ -18,8 +18,8 @@
     indexOf(id) { return this.tabs.findIndex((t) => t.id === id); }
 
     /** Adds a tab after the active one (or at the end) and makes it active. */
-    add(pane) {
-      const tab = { id: ++this.seq, pane, name: "", activity: null };
+    add(layout) {
+      const tab = { id: ++this.seq, layout, name: "", activity: null };
       const at = this.activeId == null ? this.tabs.length : this.indexOf(this.activeId) + 1;
       this.tabs.splice(at, 0, tab);
       this.activate(tab.id);

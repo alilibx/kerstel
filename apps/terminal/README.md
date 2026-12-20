@@ -10,6 +10,9 @@ adds a few quiet helpers:
   double-click it to name it. A dot marks a tab whose command finished while you were elsewhere.
 - **Windows**: ⌘N (Ctrl+Shift+N) opens another window in the current folder. Each window has its
   own tabs, and closing a window ends its shells.
+- **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
+  folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
+  not typing in are dimmed a little.
 - **Command blocks**: a hairline separates each command, and every command shows its duration
   and a ✓ or ✕ with the exit code at the right.
 - **Key hints**: a row of shortcuts at the bottom that lights up as you use them.
@@ -27,8 +30,13 @@ adds a few quiet helpers:
 | --------------- | ----- | ---------------- |
 | Command palette | ⌘K or ⌘⇧P | Ctrl+Shift+K or Ctrl+Shift+P |
 | New tab         | ⌘T    | Ctrl+Shift+T     |
-| Close tab       | ⌘W    | Ctrl+Shift+W     |
+| Close pane or tab | ⌘W  | Ctrl+Shift+W     |
 | New window      | ⌘N    | Ctrl+Shift+N     |
+| Split right / down | ⌘D / ⌘⇧D | Ctrl+Shift+O / Ctrl+Shift+E |
+| Focus the pane in a direction | ⌘⌥ arrows | Ctrl+Alt+arrows |
+| Next / previous pane | ⌘] / ⌘[ | Ctrl+Shift+] / Ctrl+Shift+[ |
+| Resize the pane | ⌘⌃ arrows | Ctrl+Shift+Alt+arrows |
+| Zoom the pane   | ⌘⇧↩   | Ctrl+Shift+Enter |
 | Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+PgDn / Ctrl+PgUp, Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–8, last tab | ⌘1–⌘8, ⌘9 | Ctrl+Shift+1–8, Ctrl+Shift+9 |
 | Clear           | ⌘L    | Ctrl+Shift+L     |
@@ -54,8 +62,9 @@ Download it from [kerstel.dev/terminal](https://kerstel.dev/terminal): a `.dmg` 
   `kerstel` with `--json`, and only an allowlisted set of commands; secrets reach `kerstel set`
   on stdin, never in arguments.
 - `ui/` is the window: [xterm.js](https://xtermjs.org) for the terminal, `pane.js` for one
-  terminal and its shell (blocks and exit status included), `tabs.js` for the tabs as plain data,
-  `app.js` for the top bar, tabs, shortcuts, hints and palette, and `kerstel.js` for the panel.
+  terminal and its shell (blocks and exit status included), `tabs.js` for the tabs and `layout.js`
+  for each tab's split panes as plain data, `app.js` for the top bar, tabs, panes, shortcuts, hints
+  and palette, and `kerstel.js` for the panel.
   On macOS, `src/main.rs` also sets the app's menus, whose tab items run the same actions. `bun run vendor` copies xterm.js
   into `ui/vendor/`, and `bun run sidecar` compiles the CLI into `src-tauri/binaries/`. Both run
   on their own before `cargo tauri dev` and `cargo tauri build`.
@@ -77,5 +86,5 @@ bun run build                        # .app and .dmg on macOS, .deb and .AppImag
 ```
 
 `cd src-tauri && cargo test` runs the Rust tests, and `bun test apps/terminal` (from the repo root) the
-tab model and shell integration tests. A plain `cargo build` needs `bun run prepare-app`
+tab model, split layout and shell integration tests. A plain `cargo build` needs `bun run prepare-app`
 once first, so the bundled CLI exists.

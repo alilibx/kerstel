@@ -28,9 +28,30 @@ body {
 .branch { color: var(--accent); white-space: nowrap; }
 .branch::before { content: "⎇ "; }
 
-.screen { min-height: 0; min-width: 0; padding: 12px 6px 6px 18px; }
-.pane { height: 100%; }
+.screen { min-height: 0; min-width: 0; display: flex; }
+/* A tab's panes: nested flex boxes, split by 1px lines. Each pane keeps its own
+   padding outside the terminal (content-box, so the fit addon reads the inside). */
+.tabview, .split { display: flex; min-width: 0; min-height: 0; }
+.tabview { flex: 1 1 0; }
+.tabview[hidden] { display: none; }
+.split.row { flex-direction: row; }
+.split.column { flex-direction: column; }
+.pane { box-sizing: content-box; min-width: 0; min-height: 0; padding: 12px 6px 6px 18px; overflow: hidden; }
+.tabview.multi .pane { padding: 10px 6px 6px 14px; }
 .pane[hidden] { display: none; }
+.tabview.multi .pane .xterm-screen { transition: opacity .12s; }
+.tabview.multi .pane:not(.on) .xterm-screen { opacity: .82; }
+.divider { flex: 0 0 1px; background: var(--line); position: relative; z-index: 1; }
+.divider::before { content: ""; position: absolute; inset: 0 -4px; }
+.split.column > .divider::before { inset: -4px 0; }
+.split.row > .divider { cursor: col-resize; }
+.split.column > .divider { cursor: row-resize; }
+.divider:hover, .divider.drag { background: var(--mute); }
+/* Zoom: only the zoomed pane and the splits around it stay. */
+.tabview.zoomed .split > :not(.zoompath) { display: none; }
+.tabview.zoomed .zoompath { flex: 1 1 0 !important; }
+.zoommark { color: var(--accent); font-size: 12px; }
+.zoommark[hidden] { display: none; }
 .xterm .xterm-viewport { background: transparent !important; }
 .xterm-viewport::-webkit-scrollbar { width: 10px; }
 .xterm-viewport::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }

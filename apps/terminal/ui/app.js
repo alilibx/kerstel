@@ -1,5 +1,6 @@
-// Kerstel Terminal window: its tabs, the top bar, shortcuts, the command palette
-// and key hints. Each tab holds one pane (pane.js): a terminal and its shell.
+// Kerstel Terminal window: its tabs and their split panes, the top bar, shortcuts,
+// the command palette and key hints. Each tab holds a layout (layout.js) of panes
+// (pane.js), and each pane is a terminal and its shell.
 (() => {
   "use strict";
   const { invoke } = window.__TAURI__.core;
@@ -27,17 +28,20 @@
   let home = "";
   const short = (p) => (home && (p === home || p.startsWith(home + "/")) ? "~" + p.slice(home.length) : p);
   const tabs = new KTTabs.TabList();
-  const active = () => tabs.active?.pane ?? null;
-  const tabOf = (pane) => tabs.tabs.find((t) => t.pane === pane) ?? null;
-  const tabTitle = (tab) => tab.name || tab.pane.title(short);
+  /** The pane with the focus, in the tab in view. */
+  const active = () => tabs.active?.layout.focused ?? null;
+  const tabOf = (pane) => tabs.tabs.find((t) => t.layout.has(pane)) ?? null;
+  const tabTitle = (tab) => tab.name || tab.layout.focused.title(short);
+  const everyPane = () => tabs.tabs.flatMap((t) => t.layout.panes());
   const commandDoneListeners = [];
 
-  function newPane(cwd) {
+  function newPane(cwd, host) {
     return new KTPane.Pane({
-      host: $("screen"),
+      host,
       cwd,
       fontSize,
       onChange: () => renderBar(),
+      onFocus: (pane) => focusPane(pane),
       onKey: (e) => appShortcut(e),
       toast,
       onCommandDone: (pane, cmd, code) => {
@@ -50,8 +54,13 @@
 
   /** Opens a tab after the current one, in the current pane's folder. */
   async function newTab(cwd = active()?.cwd || home || "/") {
-    const pane = newPane(cwd);
-    tabs.add(pane);
+    const el = document.createElement("div");
+    el.className = "tabview";
+    $("screen").append(el);
+    const pane = newPane(cwd, el);
+    const tab = tabs.add(new KTLayout.Layout(pane));
+    tab.el = el;
+    renderLayout(tab);
     showActive();
     flash("newTab");
     await pane.start();
@@ -59,10 +68,10 @@
 
   function showActive() {
     const tab = tabs.active;
-    for (const t of tabs.tabs) if (t !== tab) t.pane.hide();
+    for (const t of tabs.tabs) t.el.hidden = t !== tab;
     if (!tab) return;
-    tab.pane.show();
-    tab.pane.focus();
+    for (const p of tab.layout.panes()) p.refit();
+    active()?.focus();
     renderBar();
   }
 
@@ -70,18 +79,181 @@
     if (!tab) return;
     // Clicking the tab you are on leaves the strip alone, so a double-click
     // lands on the same element twice and opens rename.
-    if (tab.id === tabs.activeId) { tab.pane.focus(); return; }
+    if (tab.id === tabs.activeId) { active()?.focus(); return; }
     tabs.activate(tab.id);
     showActive();
   }
 
-  /** Closes a tab (the active one by default). Closing the last tab closes the window. */
+  /** Closes a tab and every pane in it. Closing the last tab closes the window. */
   function closeTab(id = tabs.activeId) {
     const tab = tabs.remove(id);
     if (!tab) return;
-    tab.pane.dispose();
+    for (const p of tab.layout.panes()) p.dispose();
+    tab.el.remove();
     if (!tabs.length) { appWindow.close().catch(() => {}); return; }
     showActive();
+  }
+
+  /** ⌘W: closes the focused pane, or its tab when it is the tab's last pane. */
+  function closePane() {
+    const tab = tabs.active;
+    const pane = active();
+    if (!tab || !pane) return;
+    if (tab.layout.size === 1) { closeTab(tab.id); return; }
+    tab.layout.remove(pane);
+    pane.dispose();
+    renderLayout(tab);
+    active()?.focus();
+    renderBar();
+  }
+
+  // ---------- split panes ----------
+  const boxes = new WeakMap(); // split node -> its element
+
+  /** Works out the smallest pane, 12 columns by 4 rows, as a share of the tab. */
+  function measureMin(tab) {
+    const pane = tab.layout.focused;
+    const screen = pane?.el.querySelector(".xterm-screen");
+    const { cols, rows } = pane?.term ?? {};
+    const W = tab.el.clientWidth, H = tab.el.clientHeight;
+    if (!screen || !cols || !rows || !W || !H) return;
+    const css = getComputedStyle(pane.el);
+    const padX = parseFloat(css.paddingLeft) + parseFloat(css.paddingRight);
+    const padY = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+    tab.layout.min = {
+      w: (12 * (screen.clientWidth / cols) + padX + 1) / W,
+      h: (4 * (screen.clientHeight / rows) + padY + 1) / H,
+    };
+  }
+
+  /** Builds a tab's split boxes, dividers and panes from its layout. */
+  function renderLayout(tab) {
+    const { layout, el } = tab;
+    const draw = (node) => {
+      if (KTLayout.isLeaf(node)) return node.pane.el;
+      const box = document.createElement("div");
+      box.className = "split " + node.dir;
+      boxes.set(node, box);
+      node.children.forEach((child, i) => {
+        if (i > 0) box.append(divider(tab, node, i - 1, box));
+        box.append(draw(child));
+      });
+      return box;
+    };
+    // Moving a focused terminal doesn't blur it, and xterm would go on drawing
+    // its cursor as focused. Blur it first; callers focus the right pane after.
+    if (el.contains(document.activeElement)) document.activeElement.blur();
+    const top = draw(layout.root);
+    el.replaceChildren(top);
+    top.style.flex = "1 1 0";
+    sizeBoxes(layout.root);
+    paintLayout(tab);
+  }
+
+  function sizeBoxes(node) {
+    if (KTLayout.isLeaf(node)) return;
+    node.children.forEach((child, i) => {
+      const cel = KTLayout.isLeaf(child) ? child.pane.el : boxes.get(child);
+      if (cel) cel.style.flex = `${node.sizes[i]} 1 0`;
+      sizeBoxes(child);
+    });
+  }
+
+  /** Marks the focused pane, and the zoomed pane with the splits around it. */
+  function paintLayout(tab) {
+    const { layout, el } = tab;
+    el.classList.toggle("multi", layout.size > 1);
+    el.classList.toggle("zoomed", !!layout.zoomed);
+    const path = new Set();
+    for (let n = layout.zoomed && layout.leafOf(layout.zoomed); n; n = layout.parentOf(n)) path.add(n);
+    const walk = (node) => {
+      const nel = KTLayout.isLeaf(node) ? node.pane.el : boxes.get(node);
+      nel?.classList.toggle("zoompath", path.has(node));
+      if (KTLayout.isLeaf(node)) nel.classList.toggle("on", node.pane === layout.focused);
+      else node.children.forEach(walk);
+    };
+    walk(layout.root);
+  }
+
+  /** A line between two panes. Drag it to share the room differently. */
+  function divider(tab, node, i, box) {
+    const d = document.createElement("div");
+    d.className = "divider";
+    d.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      measureMin(tab);
+      d.setPointerCapture(e.pointerId);
+      d.classList.add("drag");
+      const move = (ev) => {
+        const r = box.getBoundingClientRect();
+        const at = node.dir === "row" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+        if (tab.layout.setDivider(node, i, at)) sizeBoxes(node);
+      };
+      const done = () => {
+        d.classList.remove("drag");
+        d.removeEventListener("pointermove", move);
+        d.removeEventListener("pointerup", done);
+        d.removeEventListener("pointercancel", done);
+        active()?.focus();
+      };
+      d.addEventListener("pointermove", move);
+      d.addEventListener("pointerup", done);
+      d.addEventListener("pointercancel", done);
+    });
+    return d;
+  }
+
+  /** Splits the focused pane: the new one opens to its right or below it, in its folder. */
+  async function split(side) {
+    const tab = tabs.active;
+    const pane = active();
+    if (!tab || !pane) return;
+    flash("split");
+    measureMin(tab);
+    if (!tab.layout.canSplit(pane, side)) { toast("There isn't room to split this pane."); return; }
+    const fresh = newPane(pane.cwd || home || "/", tab.el);
+    tab.layout.split(pane, side, fresh);
+    renderLayout(tab);
+    fresh.focus();
+    renderBar();
+    await fresh.start();
+  }
+
+  /** A pane took the focus (a click, or a key that moved it). */
+  function focusPane(pane) {
+    const tab = tabOf(pane);
+    if (!tab || tab !== tabs.active) return;
+    if (tab.layout.focused === pane) return;
+    tab.layout.focus(pane);
+    paintLayout(tab);
+    renderBar();
+  }
+
+  /** Moves the focus to another pane, and the keyboard with it. */
+  function goToPane(pane) {
+    const tab = tabs.active;
+    if (!tab || !pane) return;
+    tab.layout.focus(pane);
+    paintLayout(tab);
+    pane.focus();
+    renderBar();
+  }
+
+  function resizePane(side) {
+    const tab = tabs.active;
+    if (!tab) return;
+    measureMin(tab);
+    if (tab.layout.resize(active(), side)) sizeBoxes(tab.layout.root);
+  }
+
+  function zoomPane() {
+    const tab = tabs.active;
+    if (!tab || tab.layout.size < 2) return;
+    tab.layout.toggleZoom();
+    paintLayout(tab);
+    active()?.focus();
+    renderBar();
   }
 
   /** Opens another window, starting in the current pane's folder. */
@@ -100,7 +272,7 @@
   let shownTitle = "";
   function renderBar() {
     const tab = tabs.active;
-    const pane = tab?.pane;
+    const pane = tab?.layout.focused;
     const multi = tabs.length > 1;
     $("top").classList.toggle("multi", multi);
     $("where").hidden = multi;
@@ -109,6 +281,7 @@
       $("cwd").textContent = short(pane.cwd);
       $("branch").hidden = !pane.branch;
       $("branch").textContent = pane.branch || "";
+      $("zoomMark").hidden = !tab.layout.zoomed;
       const title = tabTitle(tab);
       if (title !== shownTitle) { shownTitle = title; appWindow.setTitle(title).catch(() => {}); }
     }
@@ -124,7 +297,7 @@
       el.className = "tab" + (on ? " on" : "");
       el.dataset.id = String(tab.id);
       el.draggable = true;
-      el.title = short(tab.pane.cwd);
+      el.title = short(tab.layout.focused.cwd);
       el.setAttribute("role", "tab");
       el.setAttribute("aria-selected", String(on));
       if (tab.activity) {
@@ -137,11 +310,19 @@
       name.className = "tname";
       name.textContent = tabTitle(tab);
       el.append(name);
-      if (on && tab.pane.branch) {
+      const focused = tab.layout.focused;
+      if (on && focused.branch) {
         const br = document.createElement("span");
         br.className = "tbranch";
-        br.textContent = tab.pane.branch;
+        br.textContent = focused.branch;
         el.append(br);
+      }
+      if (tab.layout.zoomed) {
+        const z = document.createElement("span");
+        z.className = "zoommark";
+        z.title = "A pane fills the tab";
+        z.textContent = "⤢";
+        el.append(z);
       }
       const x = document.createElement("button");
       x.className = "tclose";
@@ -216,7 +397,7 @@
   function zoom(delta) {
     fontSize = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, fontSize + delta));
     savePrefs({ fontSize });
-    for (const t of tabs.tabs) t.pane.setFontSize(fontSize);
+    for (const p of everyPane()) p.setFontSize(fontSize);
     flash("zoom");
   }
   function clearScreen() { active()?.clear(); flash("clear"); }
@@ -230,7 +411,7 @@
   function toggleHints() {
     hints.classList.toggle("off");
     savePrefs({ hideHints: hints.classList.contains("off") });
-    active()?.refit();
+    for (const p of tabs.active?.layout.panes() ?? []) p.refit();
     flash("toggle");
   }
 
@@ -246,7 +427,12 @@
     hints: toggleHints,
     newTab: () => newTab(),
     newWindow,
-    close: () => closeTab(),
+    close: closePane,
+    splitRight: () => split("right"),
+    splitDown: () => split("down"),
+    nextPane: () => goToPane(tabs.active?.layout.step(1)),
+    prevPane: () => goToPane(tabs.active?.layout.step(-1)),
+    zoomPane,
     nextTab: () => activate(tabs.step(1)),
     prevTab: () => activate(tabs.step(-1)),
     renameTab: () => tabs.active && openRename(tabs.active),
@@ -254,13 +440,23 @@
     moveTabRight: () => moveTab(1),
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
+  for (const side of ["left", "right", "up", "down"]) {
+    const Side = side[0].toUpperCase() + side.slice(1);
+    ACTIONS["focus" + Side] = () => { const p = active(); if (p) goToPane(tabs.active.layout.neighbor(p, side)); };
+    ACTIONS["resize" + Side] = () => resizePane(side);
+  }
 
   // How each action's keys read, for the palette and tooltips.
   const CHORDS = isMac
     ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
-        newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[" }
+        newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[",
+        splitRight: "⌘D", splitDown: "⌘⇧D", nextPane: "⌘]", prevPane: "⌘[", zoomPane: "⌘⇧↩",
+        focusLeft: "⌘⌥←", focusRight: "⌘⌥→", focusUp: "⌘⌥↑", focusDown: "⌘⌥↓" }
     : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
-        newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp" };
+        newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp",
+        splitRight: "Ctrl⇧O", splitDown: "Ctrl⇧E", nextPane: "Ctrl⇧]", prevPane: "Ctrl⇧[", zoomPane: "Ctrl⇧↩",
+        focusLeft: "Ctrl⌥←", focusRight: "Ctrl⌥→", focusUp: "Ctrl⌥↑", focusDown: "Ctrl⌥↓" };
+  document.querySelectorAll("kbd[data-chord]").forEach((k) => (k.textContent = CHORDS[k.dataset.chord]));
   const tabChord = (i, last) => (i < 8 ? `${modLabel}${i + 1}` : last ? `${modLabel}9` : "");
 
   // A shortcut can arrive twice on macOS, as a key and from the app's menu.
@@ -286,11 +482,22 @@
       if (k === "PageDown") return "nextTab";
       if (k === "PageUp") return "prevTab";
     }
+    // Panes: ⌘⌥ arrows move the focus and ⌘⌃ arrows resize (Ctrl+Alt and Ctrl+Shift+Alt on Linux).
+    const ARROWS = { ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down" };
+    if (ARROWS[k]) {
+      const { metaKey: cmd, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = e;
+      if (isMac ? cmd && alt && !ctrl && !shift : ctrl && alt && !shift && !cmd) return "focus" + ARROWS[k];
+      if (isMac ? cmd && ctrl && !alt && !shift : ctrl && alt && shift && !cmd) return "resize" + ARROWS[k];
+    }
     const mod = isMac ? e.metaKey && !e.ctrlKey && !e.altKey : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey;
     if (!mod) return null;
     const shifted = isMac && e.shiftKey; // on Linux, Shift is part of the modifier
+    if (k === "Enter" && (shifted || !isMac)) return "zoomPane";
     if (!shifted && /^Digit[1-9]$/.test(c)) return "tab" + c.slice(5);
+    if (!shifted && c === "BracketRight") return "nextPane";
+    if (!shifted && c === "BracketLeft") return "prevPane";
     if (shifted) {
+      if (k === "d") return "splitDown";
       if (c === "BracketRight") return "nextTab";
       if (c === "BracketLeft") return "prevTab";
       if (k === "p") return "palette";
@@ -308,6 +515,9 @@
       case "t": return "newTab";
       case "n": return "newWindow";
       case "w": return "close";
+      case "d": return isMac ? "splitRight" : null;
+      case "o": return isMac ? null : "splitRight";
+      case "e": return isMac ? null : "splitDown";
       case "=": case "+": return "zoomIn";
       case "-": case "_": return "zoomOut";
       case "0": case ")": return "zoomReset";
@@ -320,12 +530,7 @@
   /** For keys typed in a terminal: true when the key belongs to the app, not the shell. */
   function appShortcut(e) {
     const action = actionFor(e);
-    if (!action) {
-      if (e.type === "keydown" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.key === "ArrowUp") flash("up");
-      }
-      return false;
-    }
+    if (!action) return false;
     if (e.type === "keydown") run(action, "key");
     e.preventDefault();
     return true;
@@ -334,6 +539,7 @@
   // Keys typed outside a terminal (the tab strip, the Kerstel panel) still switch
   // and open tabs. Clearing, copying and pasting stay with the focused field.
   const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "newWindow", "close", "nextTab", "prevTab",
+    "splitRight", "splitDown", "nextPane", "prevPane", "zoomPane",
     "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9"]);
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.(".xterm") || e.target === palIn) return;
@@ -349,7 +555,9 @@
   // ---------- command palette ----------
   const pal = $("pal"), palIn = $("palIn"), palList = $("palList");
   const PALETTE_ACTIONS = [
-    ["New tab", "newTab"], ["New window", "newWindow"], ["Close tab", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
+    ["New tab", "newTab"], ["New window", "newWindow"], ["Close", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
+    ["Split right", "splitRight"], ["Split down", "splitDown"],
+    ["Next pane", "nextPane", null, true], ["Previous pane", "prevPane", null, true], ["Zoom pane", "zoomPane", null, true],
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
@@ -374,7 +582,7 @@
     if (tabs.length > 1) {
       const list = tabs.tabs
         .map((t, i) => ({ t, i, label: tabTitle(t) }))
-        .filter(({ label, t }) => match(label + " " + t.pane.cwd))
+        .filter(({ label, t }) => match(label + " " + t.layout.focused.cwd))
         .map(({ t, i, label }) => ({
           label: (t.id === tabs.activeId ? "● " : "") + label,
           code: tabChord(i, i === tabs.length - 1),
@@ -384,9 +592,13 @@
     }
     const common = COMMON.filter(([l, c]) => match(l + " " + c)).map(([l, c]) => ({ label: l, code: c, insert: c }));
     if (common.length) groups.push(["Commands", common]);
-    const acts = PALETTE_ACTIONS.filter(([l]) => match(l)).map(([label, action, fn]) => ({
-      label, code: CHORDS[action] || "", run: fn || (() => run(action, "palette")),
-    }));
+    const panes = tabs.active?.layout.size ?? 0;
+    const closes = panes > 1 ? "Close pane" : "Close tab";
+    const acts = PALETTE_ACTIONS
+      .filter(([, , , needsPanes]) => !needsPanes || panes > 1)
+      .map(([label, action, fn]) => [action === "close" ? closes : action === "zoomPane" && tabs.active?.layout.zoomed ? "Unzoom pane" : label, action, fn])
+      .filter(([l]) => match(l))
+      .map(([label, action, fn]) => ({ label, code: CHORDS[action] || "", run: fn || (() => run(action, "palette")) }));
     if (acts.length) groups.push(["Window", acts]);
     return groups;
   }
@@ -477,7 +689,7 @@
     invoke, toast, runInTerminal, prefs, savePrefs, modLabel,
     firstWindow: appWindow.label === "main", // the window that opens at launch
     onCommandDone: (fn) => commandDoneListeners.push(fn),
-    refit: () => active()?.refit(),
+    refit: () => { for (const p of tabs.active?.layout.panes() ?? []) p.refit(); },
     focusTerminal: () => active()?.focus(),
   };
 
