@@ -40,10 +40,11 @@ import {
   firstAccessList,
   freshState,
   joinedAccessList,
-  leavingList,
+  leave2,
+  openDirectoryKey,
   outdatedDevices,
-  refreshAccessList,
   refreshTrust,
+  sealDirectoryKey,
   upgradeVault,
 } from "../sync/engine2";
 import { PIN_NEEDS_HTTPS, SyncHttpError, pairingClient, syncClient, type Fetch, type SyncClient } from "../sync/http";
@@ -433,7 +434,7 @@ export async function enableSync(
           ? {
               format: SYNC_FORMAT,
               accessList,
-              directory: sealDirectory(syncKey, vaultId, 1, { v: 1, environments }),
+              directory: sealDirectory(syncKey, vaultId, 1, 1, { v: 1, environments }, { deviceId, key: keys.sign }),
             }
           : {}),
         device: {
@@ -446,7 +447,9 @@ export async function enableSync(
             encPub: publicKeyOf(keys.enc),
           }),
         },
-        sealedKey: sealSyncKey(syncKey, publicKeyOf(keys.enc), { vaultId, deviceId, epoch: 1 }),
+        sealedKey: accessList
+          ? sealDirectoryKey(syncKey, vaultId, 1, { id: deviceId, encPub: me.encPub }, { deviceId, key: keys.sign })
+          : sealSyncKey(syncKey, publicKeyOf(keys.enc), { vaultId, deviceId, epoch: 1 }),
       },
       o.token ?? (process.env.KERSTEL_SYNC_ENROLL_TOKEN || null),
     );
@@ -1022,8 +1025,7 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
       if (deleteVault) await sync.client.deleteVault();
       else if (sync.config.v2) {
         // Format 2: this device signs the access list without itself (plan decision 12).
-        await refreshAccessList(sync);
-        await sync.client.removeSelf(leavingList(sync));
+        await leave2(sync);
       } else await sync.client.removeSelf();
     } catch (error) {
       if (isUnknownDevice(error)) {
@@ -1150,35 +1152,47 @@ async function addDevice(args: string[], deps: SyncDeps, open: () => Promise<Cli
         return 0;
       }
 
-      // Format 2: the access list and keys this device trusts now, so the
-      // version that adds the new device follows the latest one.
-      if (sync.config.v2) await refreshTrust(sync);
-      const { vaultId, epoch, syncKey } = sync.config;
-      const sealedKey = sealSyncKey(syncKey, answer.encPub, { vaultId, deviceId: answer.deviceId, epoch });
-      const v2 = sync.config.v2 ? addedDevice(sync, { id: answer.deviceId, signPub: answer.signPub, encPub: answer.encPub }) : null;
-      // Past this point a failure may not mean the device was refused: the
-      // server may have added it and lost the answer. The slot then holds the
-      // confirmation the new device is waiting for, so it stays unless the
-      // device is known not to be in the vault.
-      settled = false;
-      await sync.client.addDevice({
-        device: {
-          id: answer.deviceId,
-          signPub: answer.signPub,
-          encPub: answer.encPub,
-          sealedName: sealName(syncKey, vaultId, answer.deviceId, {
-            name: answer.name,
-            platform: answer.platform,
+      const send = async () => {
+        // Format 2: the access list and keys this device trusts now, so the
+        // version that adds the new device follows the latest one.
+        if (sync.config.v2) await refreshTrust(sync);
+        const { vaultId, epoch, syncKey } = sync.config;
+        const v2 = sync.config.v2 ? addedDevice(sync, { id: answer.deviceId, signPub: answer.signPub, encPub: answer.encPub }) : null;
+        const sealedKey = v2 ? v2.sealedKey : sealSyncKey(syncKey, answer.encPub, { vaultId, deviceId: answer.deviceId, epoch });
+        // Past this point a failure may not mean the device was refused: the
+        // server may have added it and lost the answer. The slot then holds the
+        // confirmation the new device is waiting for, so it stays unless the
+        // device is known not to be in the vault.
+        settled = false;
+        await sync.client.addDevice({
+          device: {
+            id: answer.deviceId,
             signPub: answer.signPub,
             encPub: answer.encPub,
-          }),
-        },
-        epoch,
-        sealedKey,
-        pairingId,
-        ...(v2 ? { accessList: v2.accessList, sliceKeys: v2.sliceKeys } : {}),
-        confirmation: pairingConfirmation(secret, { vaultId, deviceId: answer.deviceId, epoch, sealedKey, accessListHash: v2?.hash }),
-      });
+            sealedName: sealName(syncKey, vaultId, answer.deviceId, {
+              name: answer.name,
+              platform: answer.platform,
+              signPub: answer.signPub,
+              encPub: answer.encPub,
+            }),
+          },
+          epoch,
+          sealedKey,
+          pairingId,
+          ...(v2 ? { accessList: v2.accessList, sliceKeys: v2.sliceKeys } : {}),
+          confirmation: pairingConfirmation(secret, { vaultId, deviceId: answer.deviceId, epoch, sealedKey, accessListHash: v2?.hash }),
+        });
+      };
+      // Another owner changed the access list meanwhile: sign the next version again.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await send();
+          break;
+        } catch (error) {
+          const moved = error instanceof SyncHttpError && error.code === "vault_moved" && sync.config.v2 !== null;
+          if (!moved || attempt >= 5) throw error;
+        }
+      }
       added = true;
       recordDevice(ctx.vault);
       ok(`Added ${label}. It pulls the vault as it finishes joining.`);
@@ -1391,11 +1405,12 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       vaultId: accepted.vaultId,
       deviceId,
       epoch: sealed.epoch,
-      syncKey: openSyncKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
+      syncKey: joined
+        ? openDirectoryKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }, (id) => joined!.sealers[id])
+        : openSyncKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
       keys,
       head: 0,
-      // The directory base is empty: this device's environments and the vault's are merged, none removed.
-      v2: joined ? { slices: [], accessList: joined.accessList, directory: { rev: 0, environments: [] }, signers: joined.signers } : null,
+      v2: joined,
     };
     // One transaction: the settings, every secret here marked to merge, and a
     // full pull owed. An interrupted join finishes on the next sync.

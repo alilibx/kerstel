@@ -417,8 +417,9 @@ export function syncClient(options: ClientOptions) {
     keysV2() {
       return call<KeysResponse>("GET", `${vault}/keys`);
     },
-    createSlices(slices: SliceInput[]) {
-      return call<{ slices: { id: string; epoch: number }[] }>("POST", `${vault}/slices`, { slices });
+    /** Format 2: new slices, made under the directory key of `keyEpoch`. */
+    createSlices(keyEpoch: number, slices: SliceInput[]) {
+      return call<{ slices: { id: string; epoch: number }[] }>("POST", `${vault}/slices`, { keyEpoch, slices });
     },
     accessLists(since: number) {
       return call<{ versions: SignedAccessList[] }>("GET", `${vault}/access-lists?since=${since}`);

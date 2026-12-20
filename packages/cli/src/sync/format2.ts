@@ -66,6 +66,70 @@ export function openSliceKey(sealed: string, encKey: KeyObject, context: SliceKe
   return open(key, bytes.subarray(32), sliceKeyAd(context));
 }
 
+// ---- Signed seals (spec §7.1) ----------------------------------------------------
+
+/**
+ * Anyone, the server included, can seal a key to a device's public key. So
+ * every directory key and slice key an owner hands out goes in a signed
+ * wrapper: the device opens a key only when an owner it trusts signed that
+ * exact seal for it, that slice and that epoch. Otherwise a server could hand
+ * it a key of the server's own choosing and read what it writes.
+ */
+export type SealPurpose = "directory-key" | "slice-key";
+
+export interface SealSigContext {
+  vaultId: string;
+  deviceId: string;
+  /** "" for the directory key. */
+  sliceId: string;
+  epoch: number;
+}
+
+function sealSigBytes(purpose: SealPurpose, c: SealSigContext, sealed: string): Buffer {
+  const digest = createHash("sha256").update(sealed).digest();
+  return concat("kerstel seal-sig v1\0", purpose, "\0", c.vaultId, "\0", c.deviceId, "\0", c.sliceId, "\0", c.epoch, "\0", digest);
+}
+
+/** `sealed` (from `sealSyncKey` or `sealSliceKey`), signed by the owner handing it out. */
+export function signSeal(sealed: string, purpose: SealPurpose, context: SealSigContext, signer: { deviceId: string; key: KeyObject }): string {
+  const signature = sign(null, sealSigBytes(purpose, context, sealed), signer.key).toString("base64url");
+  return Buffer.from(JSON.stringify({ k: sealed, s: signer.deviceId, g: signature })).toString("base64url");
+}
+
+/**
+ * The seal inside a signed wrapper, once its signature checks out against
+ * the signer's key, which `signPubOf` looks up among the owners this device
+ * trusts. Throws otherwise.
+ */
+export function openSignedSeal(
+  wrapped: string,
+  purpose: SealPurpose,
+  context: SealSigContext,
+  signPubOf: (deviceId: string) => string | undefined,
+): string {
+  let envelope: { k?: unknown; s?: unknown; g?: unknown };
+  try {
+    envelope = JSON.parse(Buffer.from(wrapped, "base64url").toString("utf8"));
+  } catch {
+    throw new Error("A key the server sent is not signed. The server may be misbehaving.");
+  }
+  const { k, s, g } = envelope ?? {};
+  if (typeof k !== "string" || typeof s !== "string" || typeof g !== "string" || base64urlBytes(g) !== 64) {
+    throw new Error("A key the server sent is not signed. The server may be misbehaving.");
+  }
+  const signPub = signPubOf(s);
+  let holds = false;
+  if (signPub !== undefined) {
+    try {
+      holds = verify(null, sealSigBytes(purpose, context, k), ed25519PublicKey(signPub), Buffer.from(g, "base64url"));
+    } catch {
+      holds = false;
+    }
+  }
+  if (!holds) throw new Error("A key the server sent is not signed by an owner of this vault. The server may be misbehaving.");
+  return k;
+}
+
 // ---- Slice names ----------------------------------------------------------------
 
 export interface SliceContext {
@@ -175,6 +239,10 @@ export function openRecord(sliceKey: Buffer, blob: string, context: RecordContex
     !fields.every((f) => typeof f === "string") ||
     typeof payload.deleted !== "boolean" ||
     !Number.isSafeInteger(payload.counter) ||
+    payload.counter < 0 ||
+    payload.counter >= Number.MAX_SAFE_INTEGER ||
+    typeof payload.updatedAt !== "number" ||
+    !Number.isFinite(payload.updatedAt) ||
     (payload.value !== null && typeof payload.value !== "string")
   ) {
     throw new Error("A sync record has a payload this version of Kerstel does not read.");
@@ -200,21 +268,62 @@ export interface Directory {
   environments: string[];
 }
 
-const directoryAd = (vaultId: string, epoch: number) => concat("kerstel directory v1\0", vaultId, "\0", epoch);
+/** The revision is in the associated data and the signature, so the server can't serve an older directory as a newer one. */
+const directoryAd = (vaultId: string, epoch: number, rev: number) => concat("kerstel directory v2\0", vaultId, "\0", epoch, "\0", rev);
 
-/** Sealed with the directory key, which only owners hold. */
-export function sealDirectory(directoryKey: Buffer, vaultId: string, epoch: number, directory: Directory): string {
-  const json = Buffer.from(JSON.stringify(directory));
-  const padded = Buffer.concat([json, Buffer.alloc((PAD - (json.length % PAD)) % PAD, " ")]);
-  return seal(directoryKey, padded, directoryAd(vaultId, epoch)).toString("base64url");
+function directorySigBytes(vaultId: string, epoch: number, rev: number, text: string): Buffer {
+  const digest = createHash("sha256").update(text).digest();
+  return concat("kerstel directory-sig v1\0", vaultId, "\0", epoch, "\0", rev, "\0", digest);
 }
 
-export function openDirectory(directoryKey: Buffer, vaultId: string, epoch: number, sealed: string): Directory {
-  const parsed = JSON.parse(open(directoryKey, Buffer.from(sealed, "base64url"), directoryAd(vaultId, epoch)).toString("utf8"));
+/**
+ * Sealed with the directory key, which only owners hold, as revision `rev`
+ * (the one the server gives it: the base revision plus one), and signed by
+ * the owner writing it.
+ */
+export function sealDirectory(
+  directoryKey: Buffer,
+  vaultId: string,
+  epoch: number,
+  rev: number,
+  directory: Directory,
+  signer: { deviceId: string; key: KeyObject },
+): string {
+  const text = JSON.stringify(directory);
+  const signature = sign(null, directorySigBytes(vaultId, epoch, rev, text), signer.key).toString("base64url");
+  const json = Buffer.from(JSON.stringify({ d: text, s: signer.deviceId, g: signature }));
+  const padded = Buffer.concat([json, Buffer.alloc((PAD - (json.length % PAD)) % PAD, " ")]);
+  return seal(directoryKey, padded, directoryAd(vaultId, epoch, rev)).toString("base64url");
+}
+
+/** Throws when it does not open as revision `rev`, or an owner `signPubOf` knows did not sign it. */
+export function openDirectory(
+  directoryKey: Buffer,
+  vaultId: string,
+  epoch: number,
+  rev: number,
+  sealed: string,
+  signPubOf: (deviceId: string) => string | undefined,
+): Directory {
+  const envelope = JSON.parse(open(directoryKey, Buffer.from(sealed, "base64url"), directoryAd(vaultId, epoch, rev)).toString("utf8"));
+  if (typeof envelope?.d !== "string" || typeof envelope.s !== "string" || typeof envelope.g !== "string") {
+    throw new Error("The sync directory has a format this version of Kerstel does not read.");
+  }
+  const signPub = signPubOf(envelope.s);
+  let holds = false;
+  if (signPub !== undefined && base64urlBytes(envelope.g) === 64) {
+    try {
+      holds = verify(null, directorySigBytes(vaultId, epoch, rev, envelope.d), ed25519PublicKey(signPub), Buffer.from(envelope.g, "base64url"));
+    } catch {
+      holds = false;
+    }
+  }
+  if (!holds) throw new Error("The sync directory is not signed by an owner of this vault. The server may be misbehaving.");
+  const parsed = JSON.parse(envelope.d);
   if (parsed?.v !== 1 || !Array.isArray(parsed.environments) || !parsed.environments.every((e: unknown) => typeof e === "string")) {
     throw new Error("The sync directory has a format this version of Kerstel does not read.");
   }
-  return { v: 1, environments: [...parsed.environments].sort() };
+  return { v: 1, environments: [...new Set<string>(parsed.environments)].sort() };
 }
 
 /**
@@ -226,4 +335,16 @@ export function mergeEnvironments(base: string[], local: string[], remote: strin
   const removedHere = new Set(base.filter((e) => !local.includes(e)));
   const addedHere = local.filter((e) => !base.includes(e));
   return [...new Set([...remote.filter((e) => !removedHere.has(e)), ...addedHere])].sort();
+}
+
+// ---- The upgrade from format 1 (spec §11) ----------------------------------------------
+
+/**
+ * HMAC-SHA256 under the old sync key over the vault, the upgrade's epoch and
+ * access list version 1. A device still on format 1 holds that key, so it
+ * can tell that one of the vault's own devices signed version 1, not the
+ * server.
+ */
+export function upgradeProof(oldSyncKey: Buffer, vaultId: string, epoch: number, accessListHash: string): string {
+  return createHmac("sha256", oldSyncKey).update(concat("kerstel upgrade v1\0", vaultId, "\0", epoch, "\0", accessListHash)).digest("base64url");
 }

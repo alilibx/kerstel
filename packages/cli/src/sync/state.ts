@@ -47,6 +47,8 @@ export const SYNC_META = {
   directory: "sync_directory",
   /** Format 2: every owner any trusted access list version named, ID to signing key, as JSON. */
   signers: "sync_signers",
+  /** Format 2: the owners whose signed key seals this device accepts, ID to signing key, as JSON. */
+  sealers: "sync_sealers",
 } as const;
 
 /** A slice key this device holds. Environments spec §6. */
@@ -73,6 +75,13 @@ export interface Format2State {
    * slice key, so it can't sign anything readable.
    */
   signers: Record<string, string>;
+  /**
+   * The owners whose signed seals of a directory or slice key this device
+   * accepts, besides the current list's owners: every owner a version named
+   * since the last rotation this device saw. A rotation resets it to the
+   * owners then, so a device removed by one can't hand out a key afterwards.
+   */
+  sealers: Record<string, string>;
 }
 
 export interface SyncConfig {
@@ -182,6 +191,7 @@ function readFormat2(need: (k: string) => string, open: <T>(k: string, read: (te
     accessList: json(SYNC_META.accessList),
     directory: json(SYNC_META.directory),
     signers: json(SYNC_META.signers),
+    sealers: json(SYNC_META.sealers),
   };
 }
 
@@ -253,9 +263,10 @@ export function writeSync(vault: Vault, dataKey: Buffer, config: SyncConfig): vo
     vault.setMeta(SYNC_META.accessList, JSON.stringify(config.v2.accessList));
     vault.setMeta(SYNC_META.directory, JSON.stringify(config.v2.directory));
     vault.setMeta(SYNC_META.signers, JSON.stringify(config.v2.signers));
+    vault.setMeta(SYNC_META.sealers, JSON.stringify(config.v2.sealers));
     vault.setMeta(SYNC_META.format, "2");
   } else {
-    for (const k of [SYNC_META.format, SYNC_META.slices, SYNC_META.accessList, SYNC_META.directory, SYNC_META.signers]) {
+    for (const k of [SYNC_META.format, SYNC_META.slices, SYNC_META.accessList, SYNC_META.directory, SYNC_META.signers, SYNC_META.sealers]) {
       vault.deleteMeta(k);
     }
   }

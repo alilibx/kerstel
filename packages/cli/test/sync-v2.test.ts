@@ -7,7 +7,8 @@ import { syncCommand } from "../src/commands/sync";
 import type { CliContext } from "../src/context";
 import { ScriptedPrompter } from "../src/init/prompts";
 import type { Fetch } from "../src/sync/http";
-import { loadSync } from "../src/sync/state";
+import { sealSliceKey } from "../src/sync/format2";
+import { loadSync, setFullPull } from "../src/sync/state";
 import type { SyncTimer } from "../src/sync/timer";
 import { generateDataKey } from "../src/vault/crypto";
 import { openVault, type Vault } from "../src/vault/store";
@@ -27,16 +28,22 @@ afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
+/** `formats` overrides what the health check lists: [1] makes setup create a format-1 vault. */
 function server(formats: number[] | null = null) {
   const clock = { t: Date.now() };
   const db = openDatabase(":memory:");
   const app = createApp({ db, version: "test", now: () => clock.t });
-  const fetch: Fetch = async (request) => {
-    const response = await app.fetch(request, "127.0.0.1");
-    if (formats === null || !new URL(request.url).pathname.endsWith("/v1/health") || !response.ok) return response;
-    return Response.json({ ...((await response.json()) as object), formats });
+  const s = {
+    clock,
+    db,
+    formats,
+    fetch: (async (request) => {
+      const response = await app.fetch(request, "127.0.0.1");
+      if (s.formats === null || !new URL(request.url).pathname.endsWith("/v1/health") || !response.ok) return response;
+      return Response.json({ ...((await response.json()) as object), formats: s.formats });
+    }) as Fetch,
   };
-  return { clock, fetch, db };
+  return s;
 }
 type Server = ReturnType<typeof server>;
 
@@ -284,6 +291,119 @@ describe("format 2", () => {
     expect(s.db.query("SELECT MAX(version) AS v FROM access_lists").get()).toEqual({ v: 3 });
   });
 
+  test("a slice key the server sealed itself is refused", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    a.with((v) => {
+      v.addEnvironment("qa");
+      v.setSecret(DB, "postgres://qa-canary", "qa");
+    });
+    expect((await run(a, s, [])).code).toBe(0);
+    // The server swaps the new slice's key for one it made, sealed to b's public key.
+    const bId = b.with((v) => loadSync(v, b.key)!.deviceId);
+    const row = s.db
+      .query<{ slice_id: string; epoch: number; vault_id: string }, [string]>(
+        "SELECT slice_id, epoch, vault_id FROM slice_keys WHERE device_id = ? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(bId)!;
+    const encPub = s.db.query<{ enc_pub: string }, [string]>("SELECT enc_pub FROM devices WHERE id = ?").get(bId)!.enc_pub;
+    const forged = sealSliceKey(Buffer.alloc(32, 7), encPub, { vaultId: row.vault_id, deviceId: bId, sliceId: row.slice_id, epoch: row.epoch });
+    s.db.query("UPDATE slice_keys SET sealed = ? WHERE device_id = ? AND slice_id = ?").run(forged, bId, row.slice_id);
+    const res = await run(b, s, []);
+    expect(res.code).not.toBe(0);
+    expect(res.out).toContain("not signed");
+    expect(b.with((v) => v.getSecret(DB, "qa"))).toBeNull();
+  });
+
+  test("an older directory served again is refused, under its own revision or a newer one", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    const old = s.db.query<{ rev: number; blob: string }, []>("SELECT rev, blob FROM directories").get()!;
+    a.with((v) => v.addEnvironment("qa"));
+    expect((await run(a, s, [])).code).toBe(0);
+    expect((await run(b, s, [])).code).toBe(0);
+    expect(b.with((v) => v.listEnvironments())).toEqual(["dev", "prod", "qa"]);
+    const now = s.db.query<{ rev: number }, []>("SELECT rev FROM directories").get()!.rev;
+
+    s.db.query("UPDATE directories SET rev = ?, blob = ?").run(now + 1, old.blob);
+    expect((await run(b, s, [])).code).not.toBe(0);
+    s.db.query("UPDATE directories SET rev = ?, blob = ?").run(old.rev, old.blob);
+    const res = await run(b, s, []);
+    expect(res.code).not.toBe(0);
+    expect(res.out).toContain("older than");
+    expect(b.with((v) => v.listEnvironments())).toEqual(["dev", "prod", "qa"]);
+  });
+
+  test("a value the server stops holding is a conflict, not a deletion", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    // PORT's record, the only one in the app:* slice, goes.
+    const shared = b.with((v) => loadSync(v, b.key)!.v2!.slices.find((x) => x.name === "app:*")!.id);
+    s.db.query("DELETE FROM records WHERE slice_id = ?").run(shared);
+    expect(s.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM records").get()!.n).toBe(2);
+    b.with((v) => setFullPull(v, true));
+    const res = await run(b, s, []);
+    expect(res.code).toBe(1);
+    expect(res.out).toContain("ks:app/PORT");
+    expect(b.with((v) => v.getSecret(PORT))).toBe("3000");
+  });
+
+  test("an environment removed elsewhere stays while this device has changes in it, and comes back", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    a.with((v) => v.removeEnvironment("dev", { keep: () => {} }));
+    b.with((v) => v.setSecret(DB, "postgres://dev-from-b", "dev"));
+    expect((await run(a, s, [])).code).toBe(0);
+    // b keeps dev, and its change there meets a's deletion as a conflict.
+    const synced = await run(b, s, []);
+    expect(synced.code).toBe(1);
+    expect(synced.out).toContain("ks:app/DATABASE_URL in dev");
+    expect(b.with((v) => [v.listEnvironments(), v.getSecret(DB, "dev")])).toEqual([["dev", "prod"], "postgres://dev-from-b"]);
+    expect((await run(b, s, ["--keep", "local"])).code).toBe(0);
+    expect((await run(a, s, [])).code).toBe(0);
+    expect(a.with((v) => [v.listEnvironments(), v.getSecret(DB, "dev")])).toEqual([["dev", "prod"], "postgres://dev-from-b"]);
+  });
+
+  test("an environment removed elsewhere goes here with a backup of its values", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    a.with((v) => v.removeEnvironment("dev", { keep: () => {} }));
+    expect((await run(a, s, [])).code).toBe(0);
+    const res = await run(b, s, []);
+    expect(res.code).toBe(0);
+    expect(b.with((v) => [v.listEnvironments(), v.getSecret(DB, "dev")])).toEqual([["prod"], null]);
+    expect(res.out).toContain("backup");
+    expect(res.out).not.toContain("dev-canary");
+  });
+
+  test("a rotation stops, changing nothing, when a record on the server can't be read", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    // A record that does not open. The server bumps its revision so a sees it.
+    const { id, blob } = s.db.query<{ id: string; blob: string }, []>("SELECT id, blob FROM records LIMIT 1").get()!;
+    const head = s.db.query<{ head: number }, []>("SELECT head FROM vaults").get()!.head;
+    const broken = Buffer.from(blob, "base64url");
+    broken[broken.length - 1]! ^= 1;
+    s.db.query("UPDATE records SET blob = ?, rev = ? WHERE id = ?").run(broken.toString("base64url"), head + 1, id);
+    s.db.query("UPDATE vaults SET head = ?").run(head + 1);
+    const res = await run(a, s, ["remove-device", "second"]);
+    expect(res.code).not.toBe(0);
+    expect(res.out).toContain("Nothing was changed");
+    expect(s.db.query("SELECT epoch FROM vaults").get()).toEqual({ epoch: 1 });
+  });
+
   test("a server that speaks only format 1 can't take a vault with environments", async () => {
     const s = server([1]);
     const a = device();
@@ -291,5 +411,52 @@ describe("format 2", () => {
     const res = await run(a, s, ["setup", SERVER, "--yes"]);
     expect(res.code).toBe(1);
     expect(res.out).toContain("too old to sync them");
+  });
+});
+
+describe("the upgrade from format 1", () => {
+  test("waits for every device, then moves the vault, and a format-1 device follows only with a valid proof", async () => {
+    const s = server([1]);
+    const a = device();
+    a.with((v) => v.setSecret(PORT, "3000"));
+    expect((await run(a, s, ["setup", SERVER, "--yes"], "first")).code).toBe(0);
+    const b = device();
+    await pair(a, b, s);
+    expect(s.db.query("SELECT format FROM vaults").get()).toEqual({ format: 1 });
+    s.formats = null;
+
+    // b has not said it speaks format 2 yet.
+    const bId = b.with((v) => loadSync(v, b.key)!.deviceId);
+    s.db.query("UPDATE devices SET sync_format = NULL WHERE id = ?").run(bId);
+    const early = await run(a, s, ["upgrade"]);
+    expect(early.code).not.toBe(0);
+    expect(early.out).toContain("second");
+    expect(s.db.query("SELECT format FROM vaults").get()).toEqual({ format: 1 });
+
+    expect((await run(b, s, [])).code).toBe(0);
+    const upgraded = await run(a, s, ["upgrade"]);
+    expect(upgraded.code).toBe(0);
+    expect(s.db.query("SELECT format FROM vaults").get()).toEqual({ format: 2 });
+
+    // A proof that does not check out under b's key: b stays out.
+    const proof = s.db.query<{ upgrade_proof: string }, []>("SELECT upgrade_proof FROM vaults").get()!.upgrade_proof;
+    s.db.query("UPDATE vaults SET upgrade_proof = ?").run(Buffer.alloc(32, 1).toString("base64url"));
+    const forged = await run(b, s, []);
+    expect(forged.code).not.toBe(0);
+    expect(forged.out).toContain("proof does not check out");
+    expect(b.with((v) => loadSync(v, b.key)!.v2)).toBeNull();
+
+    s.db.query("UPDATE vaults SET upgrade_proof = ?").run(proof);
+    expect((await run(b, s, [])).code).toBe(0);
+    expect(b.with((v) => loadSync(v, b.key)!.v2)).not.toBeNull();
+
+    // Environments now travel.
+    a.with((v) => {
+      v.addEnvironment("prod");
+      v.setSecret(DB, "postgres://prod-canary", "prod");
+    });
+    expect((await run(a, s, [])).code).toBe(0);
+    expect((await run(b, s, [])).code).toBe(0);
+    expect(b.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod"), v.getSecret(PORT)])).toEqual([["prod"], "postgres://prod-canary", "3000"]);
   });
 });

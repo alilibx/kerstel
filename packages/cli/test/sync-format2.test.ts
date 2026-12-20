@@ -5,6 +5,7 @@ import {
   mergeEnvironments,
   openDirectory,
   openRecord,
+  openSignedSeal,
   openSliceKey,
   openSliceName,
   parseSliceName,
@@ -14,8 +15,10 @@ import {
   sealSliceKey,
   sealSliceName,
   signatureHolds,
+  signSeal,
   sliceIdOf,
   sliceName,
+  upgradeProof,
   type PayloadV2,
 } from "../src/sync/format2";
 import { newId } from "../../server/src/protocol";
@@ -134,12 +137,72 @@ describe("signed records", () => {
   });
 });
 
-describe("the directory", () => {
-  test("opens with its key and epoch only", () => {
+describe("signed key seals", () => {
+  const owner = { deviceId: newId(), keys: generateDeviceKeys() };
+  const ownerPub = publicKeyOf(owner.keys.sign);
+  const recipient = { id: newId(), keys: generateDeviceKeys() };
+  const context = { vaultId, deviceId: recipient.id, sliceId: newId(), epoch: 2 };
+  const knows = (id: string) => (id === owner.deviceId ? ownerPub : undefined);
+
+  test("a seal an owner signed opens; one the server made itself does not", () => {
     const key = generateKey();
-    const sealed = sealDirectory(key, vaultId, 3, { v: 1, environments: ["prod", "dev"] });
-    expect(openDirectory(key, vaultId, 3, sealed)).toEqual({ v: 1, environments: ["dev", "prod"] });
-    expect(() => openDirectory(key, vaultId, 4, sealed)).toThrow();
+    const sealed = sealSliceKey(key, publicKeyOf(recipient.keys.enc), context);
+    const wrapped = signSeal(sealed, "slice-key", context, { deviceId: owner.deviceId, key: owner.keys.sign });
+    expect(openSliceKey(openSignedSeal(wrapped, "slice-key", context, knows), recipient.keys.enc, context).equals(key)).toBe(true);
+    // Anyone can seal a key to a public key: unsigned, or signed by a stranger, it is refused.
+    expect(() => openSignedSeal(sealed, "slice-key", context, knows)).toThrow(/not signed/);
+    const stranger = generateDeviceKeys();
+    const forged = signSeal(sealed, "slice-key", context, { deviceId: owner.deviceId, key: stranger.sign });
+    expect(() => openSignedSeal(forged, "slice-key", context, knows)).toThrow(/not signed by an owner/);
+  });
+
+  test("a signed seal holds only for its purpose, device, slice and epoch", () => {
+    const sealed = sealSliceKey(generateKey(), publicKeyOf(recipient.keys.enc), context);
+    const wrapped = signSeal(sealed, "slice-key", context, { deviceId: owner.deviceId, key: owner.keys.sign });
+    expect(() => openSignedSeal(wrapped, "directory-key", context, knows)).toThrow();
+    expect(() => openSignedSeal(wrapped, "slice-key", { ...context, epoch: 3 }, knows)).toThrow();
+    expect(() => openSignedSeal(wrapped, "slice-key", { ...context, sliceId: newId() }, knows)).toThrow();
+    expect(() => openSignedSeal(wrapped, "slice-key", { ...context, deviceId: newId() }, knows)).toThrow();
+  });
+});
+
+describe("the upgrade proof", () => {
+  test("depends on the old key, the vault, the epoch and the access list", () => {
+    const key = generateKey();
+    const proof = upgradeProof(key, vaultId, 4, "hash");
+    expect(proof).toBe(upgradeProof(Buffer.from(key), vaultId, 4, "hash"));
+    expect(proof).not.toBe(upgradeProof(generateKey(), vaultId, 4, "hash"));
+    expect(proof).not.toBe(upgradeProof(key, vaultId, 5, "hash"));
+    expect(proof).not.toBe(upgradeProof(key, vaultId, 4, "other"));
+  });
+});
+
+describe("record bounds", () => {
+  const key = generateKey();
+  const context = { vaultId, sliceId: newId(), sliceEpoch: 1, recordId: newId() };
+  const signer = { deviceId: author.deviceId, key: author.keys.sign };
+
+  test("a counter out of range, or a payload without a time, does not open", () => {
+    for (const bad of [{ counter: -1 }, { counter: Number.MAX_SAFE_INTEGER }, { counter: 1.5 }, { updatedAt: "now" }]) {
+      const blob = sealRecord(key, { ...payload(), ...bad } as PayloadV2, context, signer);
+      expect(() => openRecord(key, blob, context)).toThrow();
+    }
+  });
+});
+
+describe("the directory", () => {
+  const owner = { deviceId: newId(), keys: generateDeviceKeys() };
+  const signer = { deviceId: owner.deviceId, key: owner.keys.sign };
+  const knows = (id: string) => (id === owner.deviceId ? publicKeyOf(owner.keys.sign) : undefined);
+
+  test("opens with its key, epoch and revision only, signed by an owner", () => {
+    const key = generateKey();
+    const sealed = sealDirectory(key, vaultId, 3, 7, { v: 1, environments: ["prod", "dev"] }, signer);
+    expect(openDirectory(key, vaultId, 3, 7, sealed, knows)).toEqual({ v: 1, environments: ["dev", "prod"] });
+    expect(() => openDirectory(key, vaultId, 4, 7, sealed, knows)).toThrow();
+    // An older directory served as a newer revision.
+    expect(() => openDirectory(key, vaultId, 3, 8, sealed, knows)).toThrow();
+    expect(() => openDirectory(key, vaultId, 3, 7, sealed, () => undefined)).toThrow(/not signed/);
   });
 
   test("environment lists merge three ways", () => {

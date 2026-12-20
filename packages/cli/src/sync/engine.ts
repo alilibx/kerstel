@@ -15,7 +15,7 @@ import {
   type Payload,
 } from "./crypto";
 import { SyncHttpError, type SyncClient } from "./http";
-import { conflictValue2, pull2, push2, rotate2, settle2, syncOnce2 } from "./engine2";
+import { adoptUpgrade, conflictValue2, pull2, push2, rotate2, settle2, syncOnce2 } from "./engine2";
 import { needsFullPull, saveHead, setFullPull, writeSync, type SyncConfig } from "./state";
 
 /**
@@ -164,9 +164,12 @@ function applyPlans(ctx: SyncContext, plans: Plan[], report: SyncReport): void {
  * since the old one is about to go. All of it, and the full-pull flag, lands
  * in one transaction.
  */
-async function adoptEpoch(ctx: SyncContext, epoch: number): Promise<void> {
-  const sealed = await ctx.client.keys();
+async function adoptEpoch(ctx: SyncContext, epoch: number, report: SyncReport): Promise<void> {
+  const sealed = await ctx.client.keysV2();
   if (sealed.epoch !== epoch) throw new Error(`The server is at key epoch ${epoch} but sealed epoch ${sealed.epoch} to this device.`);
+  // Slices: another device moved the vault to format 2.
+  if (sealed.slices !== undefined) return adoptUpgrade(ctx, sealed, report);
+  if (sealed.sealedKey === null) throw new Error("The server sent no sync key for this device.");
   const oldKey = ctx.config.syncKey;
   const oldEpoch = ctx.config.epoch;
   const newKey = openSyncKey(sealed.sealedKey, ctx.config.keys.enc, {
@@ -213,7 +216,8 @@ export async function pull(ctx: SyncContext, report: SyncReport, full = false): 
       throw error;
     }
     if (page.epoch !== ctx.config.epoch) {
-      await adoptEpoch(ctx, page.epoch);
+      await adoptEpoch(ctx, page.epoch, report);
+      // After an upgrade, `pull` goes on in format 2.
       return pull(ctx, report, true);
     }
     const plans: Plan[] = [];

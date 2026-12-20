@@ -152,7 +152,7 @@ export interface SyncRow {
   /** Raised by every local set or remove of this key. */
   change: number;
   /** The other device's record while a conflict is open. */
-  conflict: { rev: number; blob: string | null } | null;
+  conflict: { rev: number; blob: string | null; counter?: number } | null;
 }
 
 /** Marks a vault as synced: present once `ks sync setup` or `join` has run. */
@@ -177,7 +177,11 @@ export interface SyncTable {
   applyRemote(ref: SyncKey, value: string | null, rev: number, expectedChange: number, counter?: number): boolean;
   /** The server holds `rev` for this value; clears `dirty` only if `change` is still `expectedChange`. */
   adopt(ref: SyncKey, rev: number, expectedChange: number, counter?: number): void;
-  setConflict(ref: SyncKey, conflict: { rev: number; blob: string | null } | null): void;
+  /**
+   * Opens a conflict, or closes it with null. Format 2: the row's counter
+   * rises to the other device's, so this device's next write goes past it.
+   */
+  setConflict(ref: SyncKey, conflict: { rev: number; blob: string | null; counter?: number } | null): void;
   /**
    * Keep this device's value over an open conflict: based on the other
    * device's revision, still dirty, and past its write counter (format 2).
@@ -186,11 +190,12 @@ export interface SyncTable {
   /** Moves a row to the revision a key rotation gave its record, leaving `dirty` as it is. */
   rebase(ref: SyncKey, rev: number): void;
   /**
-   * Format 2: makes the vault's environments `names`, as the synced directory
-   * says. A name that goes takes its values with it, each tracked as a
-   * deletion, as `env rm --force` does.
+   * Format 2: adds and removes environments as the synced directory says. A
+   * name that goes takes its values and their sync rows with it, untracked:
+   * the device that removed it sends the deletions. `keep` gets the values
+   * first, inside the transaction, for a backup.
    */
-  applyEnvironments(names: string[]): void;
+  applyEnvironments(change: { add: string[]; remove: string[] }, keep?: (removed: EnvironmentValue[]) => void): void;
   /** Forget every row: sync is off. */
   clear(): void;
 }
@@ -587,6 +592,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       actor.chain(); // spawns ps on first use: never while holding the write lock
       const environment = ref.environment ?? SHARED;
       const secret = { scope: ref.scope, key: ref.key };
+      // Immediate: the change check and the write must see the same row.
       return db.transaction(() => {
         const current = sync.row(ref);
         if ((current?.change ?? 0) !== expectedChange) return false;
@@ -607,7 +613,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         ).run({ ...where(ref), $rev: rev, $counter: counter });
         record("sync", secret, environment || null);
         return true;
-      })();
+      }).immediate();
     },
     adopt(ref, rev, expectedChange, counter = 0) {
       // One statement: a write that raised `change` meanwhile keeps the row dirty.
@@ -618,9 +624,10 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       ).run({ ...where(ref), $rev: rev, $change: expectedChange, $counter: counter });
     },
     setConflict(ref, conflict) {
-      db.query(`UPDATE sync_state SET conflict = $c WHERE ${MATCH}`).run({
+      db.query(`UPDATE sync_state SET conflict = $c, counter = MAX(counter, $counter) WHERE ${MATCH}`).run({
         ...where(ref),
         $c: conflict === null ? null : JSON.stringify(conflict),
+        $counter: conflict?.counter ?? 0,
       });
     },
     keepLocal(ref, rev, counter = 0) {
@@ -630,29 +637,38 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
           `UPDATE sync_state SET base_rev = $rev, dirty = 1, conflict = NULL, counter = MAX(counter, $counter) WHERE ${MATCH}`,
         ).run({ ...where(ref), $rev: rev, $counter: counter });
         record("sync", { scope: ref.scope, key: ref.key }, ref.environment || null);
-      })();
+      }).immediate();
     },
     rebase(ref, rev) {
       db.query(`UPDATE sync_state SET base_rev = $rev WHERE ${MATCH}`).run({ ...where(ref), $rev: rev });
     },
-    applyEnvironments(names) {
+    applyEnvironments(change, keep) {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       db.transaction(() => {
         const current = db.query<{ name: string }, []>("SELECT name FROM environments").all().map((r) => r.name);
-        for (const name of names) {
-          if (!current.includes(name)) {
-            db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({ $name: name, $ts: now() });
-          }
+        for (const name of change.add) {
+          db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({ $name: name, $ts: now() });
         }
-        for (const name of current.filter((n) => !names.includes(n))) {
+        const removing = change.remove.filter((n) => current.includes(n));
+        if (keep) {
+          keep(
+            removing.flatMap((name) =>
+              db
+                .query<{ scope: string; key: string }, { $env: string }>("SELECT scope, key FROM secrets WHERE environment = $env")
+                .all({ $env: name })
+                .map((row) => ({ ...row, environment: name, value: readValue(row, name)! })),
+            ),
+          );
+        }
+        for (const name of removing) {
           const rows = db
             .query<{ scope: string; key: string }, { $env: string }>("SELECT scope, key FROM secrets WHERE environment = $env")
             .all({ $env: name });
           for (const row of rows) {
             deleteSecret(row, name);
-            touch(row, name);
             record("remove", row, name);
           }
+          db.query("DELETE FROM sync_state WHERE environment = $env").run({ $env: name });
           db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
           db.query("UPDATE projects SET environment = NULL WHERE environment = $name").run({ $name: name });
           rewriteEnvFiles((env) => (env === name ? null : env));
@@ -837,7 +853,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         db.query("UPDATE secrets SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
         db.query("UPDATE projects SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
         rewriteEnvFiles((env) => (env === from ? to : env));
-      })();
+      }).immediate();
     },
 
     setCheckoutEnvironment(rootPath: string, environment: string | null): boolean {
