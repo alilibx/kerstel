@@ -54,7 +54,8 @@ Branch `feat/terminal-tabs`.
   - `new_window` command with `WebviewWindowBuilder`, labels `w-<n>`, and a capability glob;
   - `Sessions` records each session's owner label and kills them on `WindowEvent::Destroyed`;
   - the macOS `Menu` sends events to the focused window;
-  - `?cwd=` in the window URL.
+  - the new window's first folder reaches its page through an initialization script (`window.__KT_START__`), not the URL;
+  - each page calls `pty_reset_window` when it starts, ending shells an earlier load of the same window left behind.
 - **Splits (#147):** `ui/layout.js`, a pure split tree (split, close, focus by direction with rectangles, resize, zoom), with `bun test`. The DOM is nested flex boxes with drag handles.
 - **Find and links (#148, #149):**
   - vendor `@xterm/addon-search` and `@xterm/addon-web-links`;
