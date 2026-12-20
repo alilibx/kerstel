@@ -72,6 +72,8 @@ body {
   display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-right: 4px;
   background: linear-gradient(to right, transparent, var(--bg) 24%);
 }
+.ks-status .ks-mark { pointer-events: auto; cursor: pointer; padding: 0 3px; border-radius: 4px; }
+.ks-status .ks-mark:hover { background: rgb(255 255 255 / .08); }
 .ks-status .ok { color: var(--accent); }
 .ks-status .bad { color: var(--danger); }
 

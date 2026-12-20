@@ -84,7 +84,16 @@ Branch `feat/terminal-tabs`.
   - Paths are canonicalized, so the choice between opening and revealing goes by a symlink's target.
   - A file that runs something (an app, a script or launcher by its extension, or the executable bit) is revealed in its folder, not opened.
   - The app checks the modifier (⌘ on macOS, Ctrl on Linux) before asking Rust. After 450 ms of hovering, a tooltip shows the hint, plus the target when an OSC 8 link's text differs from it.
-- **Blocks (#150):** keep per-pane arrays of prompt and output-start markers from OSC 133 A and C, and read lines through `buffer.getLine`.
+- **Blocks (#150):**
+  - Each pane keeps a marker at every prompt (OSC 133 A). Each finished command keeps markers for its command line (OSC 6973), its output start (C) and the cursor's line and column at its end (D).
+  - Markers that scroll out of the scrollback are dropped. There are at most 2000 prompts and 500 commands per pane.
+  - `ui/blocks.js` has the pure parts, tested with `bun test`:
+    - the output range: it ends on the line before the cursor, or at the cursor's column when the output didn't end with a newline, since the prompt then shares that line;
+    - reading lines with wrapped rows joined and trailing blanks dropped;
+    - the nearest prompt above or below the top of the view.
+  - The ✓/✕ decoration's mark takes clicks (its `mousedown` is stopped so xterm doesn't start a selection) and copies that command's output.
+  - ⌘⇧A selects with `selectLines`, or with `select` when it has to stop before the prompt.
+  - The clipboard is one `arboard::Clipboard` kept for the life of the app, because on X11 the app serves its own copies and a dropped clipboard loses them.
 - **Close prompt (#151):** `pty_foreground(id) -> Option<String>` through `process_group_leader()`, compared with the child's pid. The name comes from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`).
 - **Notifications (#152):** `tauri-plugin-notification`. The first notification asks for permission.
 - **Restore (#153):** `session.json` through Rust `session_load` and `session_save`, saved after a 2 s debounce.

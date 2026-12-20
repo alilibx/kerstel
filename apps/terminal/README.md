@@ -15,6 +15,8 @@ adds a few quiet helpers:
   not typing in are dimmed a little.
 - **Find**: ⌘F (Ctrl+Shift+F) searches the pane's scrollback as you type, with a match count, and
   options to match case or use a regular expression.
+- **Commands as blocks**: ⌘↑ and ⌘↓ jump between prompts. Click a command's ✓ or ✕ to copy its
+  output, and ⌘⇧A selects the output of the last command in view.
 - **Links**: ⌘-click (Ctrl-click) opens a web link, an OSC 8 link, or a file path that exists
   (relative to the pane's folder, and with an optional `:line:col`). A plain click never opens
   anything, and a program or script is shown in the file manager rather than run.
@@ -44,6 +46,8 @@ adds a few quiet helpers:
 | Zoom the pane   | ⌘⇧↩   | Ctrl+Shift+Enter |
 | Find, next, previous | ⌘F, ⌘G, ⌘⇧G | Ctrl+Shift+F, Enter, Shift+Enter |
 | Open a link or path | ⌘-click | Ctrl-click |
+| Previous / next command | ⌘↑ / ⌘↓ | Ctrl+Shift+↑ / Ctrl+Shift+↓ |
+| Select a command's output | ⌘⇧A | Ctrl+Shift+A |
 | Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+PgDn / Ctrl+PgUp, Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–8, last tab | ⌘1–⌘8, ⌘9 | Ctrl+Shift+1–8, Ctrl+Shift+9 |
 | Clear           | ⌘L    | Ctrl+Shift+L     |
@@ -70,7 +74,8 @@ Download it from [kerstel.dev/terminal](https://kerstel.dev/terminal): a `.dmg` 
   on stdin, never in arguments.
 - `ui/` is the window: [xterm.js](https://xtermjs.org) for the terminal, `pane.js` for one
   terminal and its shell (blocks and exit status included), `tabs.js` for the tabs, `layout.js`
-  for each tab's split panes and `paths.js` for spotting file paths, as plain data, `app.js` for the top bar, tabs, panes, shortcuts, hints
+  for each tab's split panes, `paths.js` for spotting file paths and `blocks.js` for a
+  command's output and the prompts, as plain data, `app.js` for the top bar, tabs, panes, shortcuts, hints
   and palette, and `kerstel.js` for the panel.
   On macOS, `src/main.rs` also sets the app's menus, whose tab items run the same actions. `bun run vendor` copies xterm.js
   into `ui/vendor/`, and `bun run sidecar` compiles the CLI into `src-tauri/binaries/`. Both run

@@ -42,6 +42,7 @@
      * @param {(e: MouseEvent, target: string, pane: Pane) => void} o.onLink  a link was clicked
      * @param {(e: MouseEvent, target: string, shown: string) => void} o.onLinkHover
      * @param {() => void} o.onLinkLeave
+     * @param {(pane: Pane, block: object) => void} o.onCopyBlock  a command's ✓ or ✕ was clicked
      */
     constructor(o) {
       this.o = o;
@@ -49,7 +50,9 @@
       this.branch = null;
       this.programTitle = ""; // set by a running program (OSC 0/2), e.g. vim or ssh
       this.history = [];      // this pane's recent commands, newest first
-      this.running = null;    // { marker, cmd, start }
+      this.running = null;    // { marker, cmd, start, out }
+      this.blocks = [];       // finished commands: { cmd, code, at, out, end, tail } (markers)
+      this.prompts = [];      // a marker at each prompt, for jumping between them
       this.lastDivider = -1;  // buffer line of the last divider, to avoid doubles
       this.session = null;
       this.exited = false;
@@ -155,6 +158,11 @@
       term.parser.registerOscHandler(133, (data) => {
         const [kind, arg] = data.split(";");
         if (kind === "A") {
+          const at = term.registerMarker(0);
+          if (at) {
+            this.prompts = this.prompts.filter((m) => !m.isDisposed).slice(-1999);
+            this.prompts.push(at);
+          }
           // A new prompt: draw a hairline above it, but only after a command ran.
           const line = term.buffer.active.baseY + term.buffer.active.cursorY;
           if (this.history.length && line !== this.lastDivider && line > 0) {
@@ -164,11 +172,16 @@
             deco?.onRender((el) => { el.classList.add("ks-divider"); el.style.width = "100%"; });
           }
           this.clearProgramTitle();
+        } else if (kind === "C" && this.running) {
+          this.running.out = term.registerMarker(0); // the command's output starts here
         } else if (kind === "D" && this.running) {
           const ran = this.running;
           const code = Number(arg ?? 0);
           const ms = performance.now() - ran.start;
-          this.showStatus(ran, code, ms);
+          const block = { cmd: ran.cmd, code, at: ran.marker, out: ran.out, end: term.registerMarker(0), tail: this.tailHere() };
+          this.blocks = this.blocks.filter((b) => !b.at?.isDisposed).slice(-499);
+          this.blocks.push(block);
+          this.showStatus(ran, code, ms, block);
           this.running = null;
           this.clearProgramTitle();
           this.o.onCommandDone(this, ran.cmd, code, ms);
@@ -183,7 +196,7 @@
       this.o.onChange(this);
     }
 
-    showStatus({ marker }, code, ms) {
+    showStatus({ marker }, code, ms, block) {
       const term = this.term;
       if (!marker || marker.isDisposed) return;
       // Never cover the command itself: drop the duration, then the mark, when the line is long.
@@ -200,6 +213,12 @@
         const ok = code === 0;
         const mark = `<span class="${ok ? "ok" : "bad"}">${ok ? "✓" : "✕ " + code}</span>`;
         el.innerHTML = width === full ? `<span>${fmtDuration(ms)}</span>${mark}` : mark;
+        // Clicking the mark copies the command's output.
+        const m = el.lastElementChild;
+        m.classList.add("ks-mark");
+        m.title = "Copy this command's output";
+        m.addEventListener("mousedown", (e) => { e.stopPropagation(); e.preventDefault(); });
+        m.addEventListener("click", (e) => { e.stopPropagation(); this.o.onCopyBlock(this, block); });
       });
     }
 
@@ -266,6 +285,83 @@
           leave: () => this.o.onLinkLeave(),
         }));
       done(links.length ? links : undefined);
+    }
+
+    // ---------- commands as blocks ----------
+    // Commands run on the normal screen, so their marks and text are read from
+    // it, even while a full-screen program such as vim has the other one.
+
+    /** True while a full-screen program (vim, less, htop) is showing. */
+    get fullScreen() { return this.term.buffer.active.type === "alternate"; }
+
+    /**
+     * How many characters of the cursor's line come before the cursor: the part
+     * of output with no final newline that shares its line with the next prompt.
+     */
+    tailHere() {
+      const b = this.term.buffer.normal;
+      if (b.cursorX === 0) return 0;
+      const row = b.baseY + b.cursorY;
+      let start = row;
+      while (start > 0 && b.getLine(start)?.isWrapped) start--;
+      let text = "";
+      for (let r = start; r < row; r++) text += b.getLine(r)?.translateToString(false) ?? "";
+      text += b.getLine(row)?.translateToString(false, 0, b.cursorX) ?? "";
+      return text.length;
+    }
+
+    /** The lines a finished command's output covers, or null. */
+    outputRange(block) {
+      const line = (m) => (m && !m.isDisposed ? m.line : -1);
+      return KTBlocks.outputRange(line(block.out), line(block.end), block.tail);
+    }
+
+    /** A finished command's output, as lines of text (empty when it printed nothing). */
+    output(block) {
+      const r = this.outputRange(block);
+      return r ? KTBlocks.readLines(this.term.buffer.normal, r.first, r.last, r.tail) : [];
+    }
+
+    /** The last command that finished and is still in the scrollback. */
+    lastBlock() {
+      for (let i = this.blocks.length - 1; i >= 0; i--) if (!this.blocks[i].at?.isDisposed) return this.blocks[i];
+      return null;
+    }
+
+    /** The command at or above the last prompt in view. */
+    blockInView() {
+      const b = this.term.buffer.normal;
+      const bottom = b.viewportY + this.term.rows - 1;
+      for (let i = this.blocks.length - 1; i >= 0; i--) {
+        const at = this.blocks[i].at;
+        if (at && !at.isDisposed && at.line <= bottom) return this.blocks[i];
+      }
+      return null;
+    }
+
+    /** Selects a command's output, scrolling to it if needed. False when it printed nothing. */
+    selectOutput(block) {
+      const r = !this.fullScreen && block && this.outputRange(block);
+      if (!r) return false;
+      if (r.tail === undefined) this.term.selectLines(r.first, r.last);
+      else {
+        // Stop before the prompt that shares the last line.
+        const end = KTBlocks.tailEnd(this.term.buffer.normal, r.first, r.last, r.tail, this.term.cols);
+        this.term.select(0, r.first, (end.row - r.first) * this.term.cols + end.x);
+      }
+      const b = this.term.buffer.normal;
+      if (r.first < b.viewportY || r.first > b.viewportY + this.term.rows - 1) this.term.scrollToLine(r.first);
+      return true;
+    }
+
+    /** Scrolls to the prompt above (-1) or below (1) the top of the view. */
+    jumpToPrompt(dir) {
+      if (this.fullScreen) return;
+      const lines = this.prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+      const top = this.term.buffer.active.viewportY;
+      const line = dir < 0 ? KTBlocks.promptAbove(lines, top) : KTBlocks.promptBelow(lines, top);
+      if (line === null) { if (dir > 0) this.term.scrollToBottom(); return; }
+      this.term.scrollToLine(line);
     }
 
     /** The text the terminal shows in a range (1-based, end inclusive). */
