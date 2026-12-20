@@ -170,7 +170,14 @@ fn main() {
             let focused = windows.values().find(|w| w.is_focused().unwrap_or(false));
             // Quitting works with no window focused, and with none open.
             let target = match event.id().0.as_str() {
-                "quit" => focused.or_else(|| windows.values().next()),
+                "quit" => focused.or_else(|| {
+                    // Ask where it can be seen, even with every window minimized.
+                    let w = windows.values().next()?;
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                    Some(w)
+                }),
                 _ => focused,
             };
             match target {

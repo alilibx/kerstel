@@ -25,8 +25,9 @@ struct Session {
     /// that stops reading blocks only that thread, never the app or other sessions.
     input: Input,
     killer: Box<dyn ChildKiller + Send + Sync>,
-    /// The shell's process id, to tell it apart from a program it runs.
+    /// The shell's process id and name, to tell it apart from a program it runs.
     pid: Option<u32>,
+    shell: String,
 }
 
 #[derive(Default)]
@@ -81,6 +82,8 @@ impl Sessions {
         // Held until the session is in the map, so a shell that exits at once is
         // still removed after it was added, never before.
         let mut map = self.map.lock().unwrap();
+        let shell = cmd.get_argv().first().and_then(|a| Path::new(a).file_name())
+            .map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
@@ -187,7 +190,7 @@ impl Sessions {
             }
         });
 
-        map.insert(id, Session { owner: owner.to_string(), master: pair.master, input, killer, pid });
+        map.insert(id, Session { owner: owner.to_string(), master: pair.master, input, killer, pid, shell });
         Ok(id)
     }
 
@@ -251,17 +254,28 @@ impl Sessions {
 /// Programs that lose nothing when closed, so closing them never asks.
 const CLOSE_QUIETLY: &[&str] = &["less", "man", "top", "htop"];
 
+/// Shells, which a shell may `exec` into without anything to lose.
+const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh"];
+
 impl Session {
     /// The name of the program in the PTY's foreground, when that isn't the shell.
     /// The foreground process group is the one the terminal sends its input to,
     /// and its id is the pid of the process that leads it.
     fn foreground(&self) -> Option<String> {
         let leader = u32::try_from(self.master.process_group_leader()?).ok()?;
-        if Some(leader) == self.pid {
-            return None;
-        }
-        // The leader can exit before the rest of its group, as in `a | b`.
-        let name = process_name(leader).unwrap_or_else(|| "a program".into());
+        let name = if Some(leader) == self.pid {
+            // Still the shell's process, but `exec vim` keeps the pid and runs
+            // something else in it. Linux cuts a name to 15 bytes.
+            let name = process_name(leader)?;
+            let shell = name == self.shell || (name.len() == 15 && self.shell.starts_with(&name));
+            if shell || SHELLS.contains(&name.as_str()) {
+                return None;
+            }
+            name
+        } else {
+            // The leader can exit before the rest of its group, as in `a | b`.
+            process_name(leader).unwrap_or_else(|| "a program".into())
+        };
         (!CLOSE_QUIETLY.contains(&name.as_str())).then_some(name)
     }
 }
@@ -552,35 +566,64 @@ mod tests {
 
     #[test]
     fn names_the_program_running_in_the_foreground() {
-        let dir = std::env::temp_dir().join(format!("ks-term-fg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // A copy of sleep named less: a program that closes without asking.
-        std::fs::copy("/bin/sleep", dir.join("less")).unwrap();
         let sessions = Sessions::default();
         let mut cmd = CommandBuilder::new("bash");
         cmd.args(["--norc", "--noprofile", "-i"]);
         cmd.env("PS1", "$ ");
-        let (tx, _rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let id = sessions.spawn("test", cmd, size(), move |ev| tx.send(ev).is_ok()).unwrap();
         let running = || sessions.running(Some(&[id]));
+        let leader = || {
+            let map = sessions.map.lock().unwrap();
+            let s = &map[&id];
+            (s.master.process_group_leader().map(|p| p as u32), s.pid)
+        };
+        // Reads output until the shell prompts again, so typing never races it.
+        let prompt = || {
+            let mut seen = String::new();
+            while !seen.ends_with("$ ") {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(PtyEvent::Data { data }) => seen.push_str(&data),
+                    other => panic!("no prompt: {other:?} after {seen:?}"),
+                }
+            }
+        };
 
         // At its prompt, the shell itself is in the foreground.
-        std::thread::sleep(Duration::from_millis(300));
+        prompt();
         assert!(running().is_empty(), "a shell at its prompt asks");
         sessions.write(id, b"sleep 30\r".to_vec()).unwrap();
         eventually("sleep in the foreground", running, |v| v == &["sleep"]);
         assert_eq!(sessions.running(None), vec!["sleep"], "quitting sees every session");
         assert!(sessions.running(Some(&[id + 1])).is_empty(), "other sessions are left out");
         sessions.write(id, vec![3]).unwrap(); // Ctrl+C
+        prompt();
         eventually("back at the prompt", running, |v| v.is_empty());
 
-        let less = format!("{} 30\r", dir.join("less").display());
-        sessions.write(id, less.into_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(running().is_empty(), "less closes without asking");
+        // A script named less, which Linux names by its file: a program that
+        // closes without asking. (macOS names a script by its interpreter.)
+        #[cfg(target_os = "linux")]
+        {
+            let dir = std::env::temp_dir().join(format!("ks-term-fg-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let less = dir.join("less");
+            std::fs::write(&less, "#!/bin/sh\nsleep 30\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&less, std::fs::Permissions::from_mode(0o755)).unwrap();
+            sessions.write(id, format!("{}\r", less.display()).into_bytes()).unwrap();
+            eventually("less in the foreground", leader, |(fg, pid)| fg.is_some() && fg != pid);
+            assert!(running().is_empty(), "less closes without asking");
+            sessions.write(id, vec![3]).unwrap();
+            prompt();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        // `exec` keeps the shell's pid for the program it runs.
+        sessions.write(id, b"exec sleep 30\r".to_vec()).unwrap();
+        eventually("sleep in place of the shell", running, |v| v == &["sleep"]);
+        assert_eq!(leader().0, leader().1, "still the shell's pid");
 
         sessions.kill(id);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
