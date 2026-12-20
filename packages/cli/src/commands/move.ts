@@ -201,7 +201,17 @@ export async function runMove(options: MoveOptions, prompter: Prompter | null): 
     // or be asked a destination. Reported once, here, before either.
     const missingRefIds = new Set<string>();
     for (const row of rows) {
-      if (row.ref && vault.getSecret(row.ref) === null) {
+      if (!row.ref) continue;
+      const stored = vault.describeSecret(row.ref);
+      if (stored?.environments) {
+        // Environments and machines spec §4: plain text has no environments,
+        // and moving one environment's value would drop the others.
+        missingRefIds.add(row.id);
+        fail(
+          `${row.key}: ${refId(row.ref)} has a value per environment, and ${cliName()} move doesn't move those. ` +
+            `Give it one value first with ${cliName()} set ${row.ref.scope}/${row.ref.key} --shared.`,
+        );
+      } else if (vault.getSecret(row.ref) === null) {
         missingRefIds.add(row.id);
         fail(`${row.key}: ${refId(row.ref)} is not in the vault. Run ${cliName()} init to store it first.`);
       }

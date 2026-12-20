@@ -1,0 +1,292 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { currentDir } from "./current-dir";
+import { ensureHome, kerstelHome } from "./paths";
+import { formatReference, type SecretRef } from "./reference";
+import { cliName } from "./ui/cli-name";
+import { canonicalRoot } from "./vault/projects";
+import type { Lookup, Vault } from "./vault/store";
+
+/**
+ * Environments: which value of a per-environment key code reads. Environments
+ * and machines spec §4.
+ *
+ * A reference never names an environment. Where the code runs decides it, in
+ * this order (§4.2):
+ *
+ *   1. `--env <name>` on the command;
+ *   2. the environment of the `kerstel exec` or `kerstel run` this process was
+ *      started under, carried in a ticket (below);
+ *   3. `KERSTEL_ENV` in the shell's environment;
+ *   4. the checkout's `ks env use`;
+ *   5. the default, `dev`.
+ *
+ * The ticket outranks KERSTEL_ENV so that `ks run --env staging -- npm run
+ * dev` stays in staging through every wired script it starts, even in a shell
+ * that exports KERSTEL_ENV=dev.
+ */
+
+/** The environment your devices use unless something picks another. */
+export const DEFAULT_ENVIRONMENT = "dev";
+
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function isEnvironmentName(name: string): boolean {
+  return NAME_RE.test(name);
+}
+
+export function environmentNameProblem(name: string): string | null {
+  if (isEnvironmentName(name)) return null;
+  return `"${name}" is not an environment name. Use lowercase letters, digits and -, up to 32 characters, such as staging.`;
+}
+
+/** The variable that carries the ticket. Never set by hand: `exec` and `run` write it. */
+export const TICKET_VARIABLE = "KERSTEL_ENV_TICKET";
+
+/** The shell setting. Ignored when a project's env file names it, like every KERSTEL_* setting. */
+export const ENV_VARIABLE = "KERSTEL_ENV";
+
+const TICKET_INFO = "kerstel env-ticket v1\0";
+const TICKET_KEY_BYTES = 32;
+
+export function ticketKeyPath(): string {
+  return join(kerstelHome(), "env-ticket.key");
+}
+
+/**
+ * The key that MACs tickets, created on first use. It sits in the 0700 home
+ * at 0600, so a project's files can't forge a ticket: a cloned repository
+ * whose `.env` says `KERSTEL_ENV_TICKET=prod.<anything>` names an environment
+ * Kerstel never issued, and the read fails rather than picking prod.
+ */
+function ticketKey(create: boolean): Buffer | null {
+  const file = ticketKeyPath();
+  try {
+    if (process.platform !== "win32") chmodSync(file, 0o600);
+    const key = Buffer.from(readFileSync(file, "utf8").trim(), "base64url");
+    if (key.length === TICKET_KEY_BYTES) return key;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (!create) return null;
+  ensureHome();
+  try {
+    // Exclusive create: two processes minting at once keep the first key, and
+    // the loser reads it back below instead of overwriting it, which would
+    // invalidate a ticket the winner has already handed out.
+    writeFileSync(file, randomBytes(TICKET_KEY_BYTES).toString("base64url"), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return ticketKey(false);
+}
+
+function mac(key: Buffer, environment: string): string {
+  return createHmac("sha256", key).update(TICKET_INFO + environment).digest("base64url").slice(0, 32);
+}
+
+/** `<environment>.<mac>`, for the environment of a process `exec` or `run` starts. */
+export function issueTicket(environment: string): string {
+  return `${environment}.${mac(ticketKey(true)!, environment)}`;
+}
+
+export type TicketCheck = { ok: true; environment: string } | { ok: false };
+
+/** The environment a ticket names, if Kerstel issued it on this machine. */
+export function checkTicket(ticket: string): TicketCheck {
+  const dot = ticket.lastIndexOf(".");
+  if (dot <= 0) return { ok: false };
+  const environment = ticket.slice(0, dot);
+  if (!isEnvironmentName(environment)) return { ok: false };
+  const key = ticketKey(false);
+  if (!key) return { ok: false };
+  const given = Buffer.from(ticket.slice(dot + 1));
+  const expected = Buffer.from(mac(key, environment));
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return { ok: false };
+  return { ok: true, environment };
+}
+
+export function forgedTicketMessage(): string {
+  return (
+    `${TICKET_VARIABLE} holds an environment Kerstel did not issue on this machine. ` +
+    "Something set it by hand, or copied it from another machine. Unset it, and pick an environment with --env."
+  );
+}
+
+/** Where the environment came from, for messages and `ks env`. */
+export type EnvironmentSource = "flag" | "ticket" | "shell" | "checkout" | "default";
+
+export type EnvironmentChoice =
+  /** The vault has no environments: every value is shared, and none is chosen. */
+  | { ok: true; environment: null }
+  | { ok: true; environment: string; source: EnvironmentSource; checkout?: string }
+  | { ok: false; message: string };
+
+export interface ChooseInput {
+  /** `--env`, when given. */
+  flag?: string;
+  /** The process environment to read the ticket and KERSTEL_ENV from. */
+  env: NodeJS.ProcessEnv;
+  /** The environments the vault has. */
+  environments: string[];
+  /** The deepest registered checkout containing the working directory, and its `ks env use`. */
+  checkout?: { rootPath: string; environment: string | null } | null;
+}
+
+/**
+ * Picks the environment code runs in (spec §4.2). Never reads NODE_ENV, and
+ * never reads anything a project's files could set: KERSTEL_ENV named in an
+ * env file was already deleted from process.env by project-env.ts, and a
+ * ticket has to carry a MAC only this machine can make.
+ */
+export function chooseEnvironment(input: ChooseInput): EnvironmentChoice {
+  const known = new Set(input.environments);
+  const unknown = (name: string, where: string): EnvironmentChoice => ({
+    ok: false,
+    message:
+      known.size === 0
+        ? `${where} asks for the ${name} environment, but this vault has no environments. Add one with: ks env add ${name}`
+        : `${where} asks for the ${name} environment, which this vault doesn't have. It has: ${[...known].sort().join(", ")}.`,
+  });
+
+  if (input.flag !== undefined) {
+    const problem = environmentNameProblem(input.flag);
+    if (problem) return { ok: false, message: problem };
+    if (!known.has(input.flag)) return unknown(input.flag, "--env");
+    return { ok: true, environment: input.flag, source: "flag" };
+  }
+
+  const ticket = input.env[TICKET_VARIABLE];
+  if (ticket) {
+    const checked = checkTicket(ticket);
+    if (!checked.ok) return { ok: false, message: forgedTicketMessage() };
+    // An environment removed since the run started: say so rather than
+    // quietly switching to another one under a running app.
+    if (!known.has(checked.environment)) return unknown(checked.environment, "The command that started this process");
+    return { ok: true, environment: checked.environment, source: "ticket" };
+  }
+
+  if (known.size === 0) return { ok: true, environment: null };
+
+  const shell = input.env[ENV_VARIABLE];
+  if (shell) {
+    const problem = environmentNameProblem(shell);
+    if (problem) return { ok: false, message: `${ENV_VARIABLE}: ${problem}` };
+    if (!known.has(shell)) return unknown(shell, ENV_VARIABLE);
+    return { ok: true, environment: shell, source: "shell" };
+  }
+
+  const picked = input.checkout?.environment;
+  if (picked) {
+    if (!known.has(picked)) return unknown(picked, `ks env use in ${input.checkout!.rootPath}`);
+    return { ok: true, environment: picked, source: "checkout", checkout: input.checkout!.rootPath };
+  }
+
+  // No dev and nothing picked one: no environment, rather than an error, so
+  // keys with one value for every environment still read. A per-environment
+  // key fails on the read, saying to pass --env (lookupFailure).
+  if (!known.has(DEFAULT_ENVIRONMENT)) return { ok: true, environment: null };
+  return { ok: true, environment: DEFAULT_ENVIRONMENT, source: "default" };
+}
+
+/** "the default", "--env", ... for `ks env` and messages. */
+export function describeSource(choice: Extract<EnvironmentChoice, { ok: true; environment: string }>): string {
+  switch (choice.source) {
+    case "flag":
+      return "picked with --env";
+    case "ticket":
+      return "inherited from the kerstel run or exec that started this shell";
+    case "shell":
+      return `set by ${ENV_VARIABLE}`;
+    case "checkout":
+      return `picked with ks env use in ${choice.checkout}`;
+    case "default":
+      return "the default";
+  }
+}
+
+/**
+ * Takes `--env <name>` (or `--env=<name>`) out of a command's own arguments,
+ * which stop at the first `--`. Returns the rest unchanged.
+ */
+export function takeEnvFlag(args: string[]): { env?: string; rest: string[]; error?: string } {
+  const separator = args.indexOf("--");
+  const own = separator === -1 ? args : args.slice(0, separator);
+  const tail = separator === -1 ? [] : args.slice(separator);
+  const rest: string[] = [];
+  let env: string | undefined;
+  for (let i = 0; i < own.length; i++) {
+    const arg = own[i]!;
+    if (arg === "--env") {
+      const next = own[i + 1];
+      if (next === undefined || next.startsWith("-")) return { rest: args, error: "--env needs an environment name, such as --env staging." };
+      env = next;
+      i++;
+    } else if (arg.startsWith("--env=")) {
+      env = arg.slice("--env=".length);
+      if (env === "") return { rest: args, error: "--env needs an environment name, such as --env staging." };
+    } else {
+      rest.push(arg);
+    }
+  }
+  return { env, rest: [...rest, ...tail] };
+}
+
+/** The environment code started from `dir` reads in. Spec §4.2. */
+export function environmentFor(
+  vault: Vault,
+  options: { flag?: string; env?: NodeJS.ProcessEnv; cwd?: string | null } = {},
+): EnvironmentChoice {
+  const cwd = options.cwd === undefined ? currentDir() : options.cwd;
+  const checkout = cwd ? vault.checkoutFor(canonicalRoot(cwd)) : null;
+  return chooseEnvironment({
+    flag: options.flag,
+    env: options.env ?? process.env,
+    environments: vault.listEnvironments(),
+    checkout: checkout ? { rootPath: checkout.rootPath, environment: checkout.environment ?? null } : null,
+  });
+}
+
+/** Why a lookup found nothing, and what to type. Spec §4.2: it names the environment, and never falls back. */
+export function lookupFailure(ref: SecretRef, lookup: Exclude<Lookup, { found: true }>): string {
+  const reference = formatReference(ref.scope, ref.key);
+  if (lookup.reason === "missing") return `No secret at ${reference}`;
+  if (lookup.environment === null) {
+    return (
+      `${reference} has a value per environment (${lookup.environments.join(", ")}), and nothing picked one here. ` +
+      `Pass --env, set KERSTEL_ENV, or run ${cliName()} env use <name> in the project.`
+    );
+  }
+  return (
+    `${reference} has no value for ${lookup.environment}. ` +
+    `Set one with: ${cliName()} set ${ref.scope}/${ref.key} --env ${lookup.environment}`
+  );
+}
+
+/** Common environment suffixes in env file names, and the names `ks env` suggests for them. */
+const SUFFIX_ALIASES: Record<string, string> = {
+  development: "dev",
+  develop: "dev",
+  production: "prod",
+  stage: "staging",
+};
+
+/**
+ * The environment an env file's values belong to: `.env.<name>` and
+ * `.env.<name>.local` map to `<name>`, or to its usual short form
+ * (`production` → `prod`), when the vault has that environment. Every other
+ * file, `.env` and `.env.local` included, holds what code reads on your
+ * devices: the default environment, or null when there is none.
+ */
+export function environmentForEnvFile(fileName: string, environments: string[]): string | null {
+  const known = new Set(environments);
+  const match = /^\.env\.([^.]+)(\.local)?$/.exec(fileName);
+  const suffix = match && match[1] !== "local" ? match[1]!.toLowerCase() : null;
+  if (suffix) {
+    if (known.has(suffix)) return suffix;
+    const alias = SUFFIX_ALIASES[suffix];
+    if (alias && known.has(alias)) return alias;
+  }
+  return known.has(DEFAULT_ENVIRONMENT) ? DEFAULT_ENVIRONMENT : null;
+}

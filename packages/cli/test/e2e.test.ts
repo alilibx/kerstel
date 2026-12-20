@@ -332,6 +332,62 @@ test("a project's committed .env cannot configure Kerstel itself", async () => {
   expect(stderr).not.toContain("KERSTEL_KEYCHAIN_BACKEND");
 });
 
+test("exec reads a per-environment key in the environment it was given, through the hook", async () => {
+  home = mkdtempSync(join(tmpdir(), "kerstel-e2e-envs-"));
+  expect((await kerstel(["env", "add", "prod"])).code).toBe(0);
+  expect((await kerstel(["set", "web/K", "--env", "dev", "--value", "dev-value"])).code).toBe(0);
+  expect((await kerstel(["set", "web/K", "--env", "prod", "--value", "prod-value"])).code).toBe(0);
+
+  const project = mkdtempSync(join(tmpdir(), "kerstel-envs-project-"));
+  const app = join(project, "app.cjs");
+  await Bun.write(app, "process.stdout.write(String(process.env.K));");
+  const execIn = async (args: string[], extra: Record<string, string> = {}) => {
+    const proc = Bun.spawn([BINARY, ...args], { cwd: project, env: env({ K: "ks:web", ...extra }), stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { stdout, stderr, code };
+  };
+
+  expect((await execIn(["exec", "--", "node", app])).stdout).toBe("dev-value");
+  expect((await execIn(["exec", "--env", "prod", "--", "node", app])).stdout).toBe("prod-value");
+  expect((await execIn(["exec", "--", "node", app], { KERSTEL_ENV: "prod" })).stdout).toBe("prod-value");
+  // A wired script inside a run started with --env stays in that environment,
+  // even where the shell exports another one.
+  const nested = await execIn(["exec", "--env", "prod", "--", BINARY, "exec", "--", "node", app], { KERSTEL_ENV: "dev" });
+  expect(nested.stdout).toBe("prod-value");
+});
+
+test("a ticket in a project's committed .env picks no environment", async () => {
+  home = mkdtempSync(join(tmpdir(), "kerstel-e2e-forged-"));
+  expect((await kerstel(["env", "add", "prod"])).code).toBe(0);
+  expect((await kerstel(["set", "web/K", "--env", "dev", "--value", "dev-value"])).code).toBe(0);
+  expect((await kerstel(["set", "web/K", "--env", "prod", "--value", "prod-value"])).code).toBe(0);
+  expect((await kerstel(["daemon", "start"])).code).toBe(0);
+
+  // Bun loads this file into process.env before the hook runs.
+  const project = mkdtempSync(join(tmpdir(), "kerstel-forged-project-"));
+  writeFileSync(join(project, ".env"), `K=ks:web\nKERSTEL_ENV_TICKET=prod.${"A".repeat(32)}\n`);
+  const app = join(project, "app.cjs");
+  await Bun.write(app, "try { process.stdout.write(String(process.env.K)); } catch (e) { process.stdout.write('refused: ' + e.message); }");
+  const preload = join(home, "hook", "preload.cjs");
+  const proc = Bun.spawn([process.execPath, `--preload=${preload}`, app], {
+    cwd: project,
+    env: env({
+      KERSTEL_SOCKET: join(home, "kerstel.sock"),
+      KERSTEL_TOKEN_FILE: join(home, "session.token"),
+      KERSTEL_HOOK_DIR: join(home, "hook"),
+    }),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  expect(stdout + stderr).not.toContain("prod-value");
+  expect(stdout + stderr).toContain("did not issue");
+});
+
 test("the vault file holds no plaintext after a full round trip", async () => {
   home = mkdtempSync(join(tmpdir(), "kerstel-e2e-enc-"));
   await kerstel(["set", "global/CANARY", "--value", "PLAINTEXT_CANARY_E2E"]);

@@ -40,6 +40,13 @@ export interface ResolveRequest extends Envelope {
   cwd?: string | null;
   /** "reveal" marks a person asking to see the value (`ks resolve`); anything else is an app read. */
   purpose?: "reveal";
+  /**
+   * The environment to read in, as a ticket `kerstel exec` or `run` issued
+   * (environment.ts), never a bare name: the hook passes on what it found in
+   * its environment, which a project's files could have set. Absent, the
+   * daemon picks the environment for `cwd` as the CLI would with no flag.
+   */
+  ticket?: string;
 }
 
 export interface StatusRequest extends Envelope {
@@ -62,6 +69,8 @@ export interface ResolveOk {
   ok: true;
   op: "resolve";
   value: string;
+  /** The environment the value was read in, or null for a vault with no environments. */
+  environment?: string | null;
 }
 
 export interface StatusOk {

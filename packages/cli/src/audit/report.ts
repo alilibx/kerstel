@@ -41,15 +41,17 @@ const CHANGE_ACTIONS: AuditAction[] = ["set", "remove", "sync", "device"];
  */
 export function rotationCheck(vault: Vault): (row: AuditRow) => boolean {
   const seen = new Map<string, { updatedAt: number; secret: boolean } | null>();
-  const lookup = (scope: string, key: string) => {
-    const id = `${scope}\0${key}`;
+  const lookup = (scope: string, key: string, environment: string | null) => {
+    const id = `${scope}\0${key}\0${environment ?? ""}`;
     if (seen.has(id)) return seen.get(id)!;
     let found: { updatedAt: number; secret: boolean } | null = null;
-    const stored = vault.listSecrets(scope).find((s) => s.scope === scope && s.key === key);
+    const stored = vault.describeSecret({ scope, key });
     if (stored) {
       try {
-        const value = vault.getSecret({ scope, key });
-        found = { updatedAt: stored.updatedAt, secret: value !== null && judge(key, value) === "secret" };
+        // The value the reveal showed: the shared one, or the one in the
+        // environment it was revealed in.
+        const value = vault.lookupSecret({ scope, key }, environment);
+        found = { updatedAt: stored.updatedAt, secret: value.found && judge(key, value.value) === "secret" };
       } catch {
         // A record that will not decrypt must not take the whole audit view down.
         found = { updatedAt: stored.updatedAt, secret: false };
@@ -60,7 +62,7 @@ export function rotationCheck(vault: Vault): (row: AuditRow) => boolean {
   };
   return (row) => {
     if (row.event !== "reveal") return false;
-    const stored = lookup(row.scope, row.key);
+    const stored = lookup(row.scope, row.key, row.environment ?? null);
     return stored !== null && stored.updatedAt <= row.ts && stored.secret;
   };
 }

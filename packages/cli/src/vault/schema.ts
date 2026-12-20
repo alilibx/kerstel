@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /**
  * Ordered migrations. Index 0 takes the database from version 0 to version 1.
@@ -134,6 +134,47 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE audit_log ADD COLUMN chain TEXT;
   CREATE INDEX audit_log_event_ts_idx ON audit_log(event, ts DESC);
+  `,
+
+  // v6: environments (environments and machines spec §4.4). A key holds one
+  // shared value (environment '') or one value per environment, never both;
+  // the store enforces that, since a CHECK cannot see other rows. The unique
+  // key becomes (scope, key, environment), and '' rather than NULL marks a
+  // shared value, because SQLite never treats two NULLs as equal in a UNIQUE
+  // index. Rebuilt rather than altered: SQLite cannot drop UNIQUE(scope, key).
+  // Nothing references `secrets`, so dropping it clears no foreign key; every
+  // `id` is kept anyway. `projects.environment` is a checkout's `ks env use`,
+  // NULL for none. `audit_log.environment` is the environment a value was
+  // read or written in, NULL where none applies (a vault with no
+  // environments, a keyless row).
+  `
+  CREATE TABLE secrets_v6 (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope             TEXT    NOT NULL,
+    project_id        INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    key               TEXT    NOT NULL,
+    value_ciphertext  BLOB    NOT NULL,
+    nonce             BLOB    NOT NULL,
+    environment       TEXT    NOT NULL DEFAULT '',
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL,
+    UNIQUE(scope, key, environment)
+  );
+
+  INSERT INTO secrets_v6 (id, scope, project_id, key, value_ciphertext, nonce, environment, created_at, updated_at)
+    SELECT id, scope, project_id, key, value_ciphertext, nonce, '', created_at, updated_at FROM secrets;
+
+  DROP TABLE secrets;
+  ALTER TABLE secrets_v6 RENAME TO secrets;
+  CREATE INDEX secrets_scope_idx ON secrets(scope);
+
+  CREATE TABLE environments (
+    name        TEXT    PRIMARY KEY,
+    created_at  INTEGER NOT NULL
+  );
+
+  ALTER TABLE projects ADD COLUMN environment TEXT;
+  ALTER TABLE audit_log ADD COLUMN environment TEXT;
   `,
 ];
 

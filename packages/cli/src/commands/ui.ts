@@ -1,4 +1,5 @@
 import { openContext } from "../context";
+import { environmentFor, takeEnvFlag } from "../environment";
 import { fail } from "../output";
 import { vaultData } from "../tui/data";
 import { runUi } from "../tui/run";
@@ -15,8 +16,13 @@ export async function uiCommand(
   args: string[],
   deps: { terminal?: Terminal; interactive?: boolean } = {},
 ): Promise<number> {
-  if (args.length > 0) {
-    fail(`${cliName()} ui takes no arguments.`);
+  const flags = takeEnvFlag(args);
+  if (flags.error) {
+    fail(flags.error);
+    return 2;
+  }
+  if (flags.rest.length > 0) {
+    fail(`${cliName()} ui takes no arguments other than --env <name>.`);
     return 2;
   }
   const interactive =
@@ -27,7 +33,16 @@ export async function uiCommand(
   }
   const ctx = await openContext();
   try {
-    await runUi(deps.terminal ?? processTerminal(), vaultData(ctx.vault), makeTheme(detectTheme(process.stdout)));
+    const choice = environmentFor(ctx.vault, { flag: flags.env });
+    if (!choice.ok) {
+      fail(choice.message);
+      return 1;
+    }
+    await runUi(
+      deps.terminal ?? processTerminal(),
+      vaultData(ctx.vault, choice.environment),
+      makeTheme(detectTheme(process.stdout)),
+    );
     return 0;
   } finally {
     ctx.vault.close();

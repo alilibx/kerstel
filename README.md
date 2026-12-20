@@ -44,16 +44,19 @@ ks init [--yes] [--dry-run]                       # Migrate this project's .env 
 ks move [KEY...] [--to global|project|plaintext] [--yes] [--replace] [--allow-tracked]
                                                   # Move keys between the vault and plain text
 ks set <scope>/<KEY> [--value <value>]            # Store a secret (or pipe it on stdin)
-ks get <scope>/<KEY> [--reveal]                   # Read a secret
-ks ls [--scope <scope>] [--json]                  # List stored references
+ks set <scope>/<KEY> --env <name> [--per-env] | --shared
+                                                  # Store one environment's value, or one value for all
+ks get <scope>/<KEY> [--env <name>] [--reveal]    # Read a secret
+ks ls [--scope <scope>] [--env <name>] [--json]   # List stored references
+ks env [add|rm|rename|use]                        # Manage environments (dev, staging, prod)
 ks refs [--by-key]                                # Show which project files reference which secrets
 ks ui                                             # Browse, reveal, add, edit and delete secrets, and read the audit log, full screen
 ks audit [--scope <s>] [--key <KEY>] [--action <a>] [--since <7d|24h|date>] [--limit <n>]
                                                   # Show what happened to your secrets on this device
-ks rm <scope>/<KEY> --yes                         # Remove a secret
-ks run -- <command>                               # Run a command with references resolved
-ks exec -- <command>                              # Run a command with the hook wired in
-ks resolve ks:<scope>/<KEY>                       # Print one resolved value
+ks rm <scope>/<KEY> [--env <name>] --yes          # Remove a secret
+ks run [--env <name>] -- <command>                # Run a command with references resolved
+ks exec [--env <name>] -- <command>               # Run a command with the hook wired in
+ks resolve ks:<scope>/<KEY> [--env <name>]        # Print one resolved value
 ks daemon <serve|start|stop|status>               # Manage the resolver daemon
 ks doctor [--verbose]                             # Diagnose this machine's setup
 ks scan [path] [--keys] [--all] [--json]          # Find env files that still hold secrets
@@ -127,7 +130,19 @@ ks scan ~
 
 ### One key, several files
 
-If the same key appears in more than one file with different values, Kerstel stores the highest-precedence one — `.env.<x>.local` beats `.env.local` beats `.env.<x>` beats `.env` — points **every** occurrence at that one reference, and tells you which files it collapsed. The other values remain in the encrypted backup. Kerstel has no environments yet (they are on the [roadmap](ROADMAP.md)), so one key resolves to one value.
+If the same key appears in more than one file with different values, Kerstel stores the highest-precedence one — `.env.<x>.local` beats `.env.local` beats `.env.<x>` beats `.env` — points **every** occurrence at that one reference, and tells you which files it collapsed. The other values remain in the encrypted backup. `init` doesn't read per-environment files into environments yet; to give a key a different value in each environment, use `ks env add` and `ks set --env` afterwards. See [Environments](https://kerstel.dev/docs/environments).
+
+### Environments
+
+A key can have one value for every environment, or one value per environment (`dev`, `staging`, `prod`). References don't change: `DATABASE_URL=ks:my-app` reads the value for wherever the code runs. That's `dev` on your devices, `--env` on `run` and `exec` for one command, `KERSTEL_ENV` in your shell, or `ks env use` in a checkout. A key with no value in that environment is an error, never a fallback, and `NODE_ENV` never picks one.
+
+```bash
+ks env add prod
+printf %s "$PROD_URL" | ks set my-app/DATABASE_URL --env prod --per-env
+ks run --env prod -- node scripts/migrate.js
+```
+
+Environments don't sync between devices yet. See [Environments](https://kerstel.dev/docs/environments).
 
 ### Joining a project that already uses Kerstel
 

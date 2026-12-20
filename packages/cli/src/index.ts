@@ -1,5 +1,6 @@
 import { daemonCommand } from "./commands/daemon";
 import { doctorCommand } from "./commands/doctor";
+import { envCommand } from "./commands/env";
 import { execCommand } from "./commands/exec";
 import { initCommand } from "./commands/init";
 import { moveCommand } from "./commands/move";
@@ -31,14 +32,20 @@ const COMMANDS = `Usage:
   ... | ${cliName()} set <scope>/<KEY>               Store a secret piped on stdin
   ${cliName()} set <scope>/<KEY> --value <value>     Same, but the value lands in your
                                                 shell history and in \`ps\` output
-  ${cliName()} get <scope>/<KEY> [--reveal]          Read a secret
-  ${cliName()} ls [--scope <scope>] [--json]         List stored references
+  ... | ${cliName()} set <scope>/<KEY> --env <name> [--per-env] | --shared
+                                                Store one environment's value, or one for all
+  ${cliName()} get <scope>/<KEY> [--env <name>] [--reveal]
+                                                Read a secret
+  ${cliName()} ls [--scope <scope>] [--env <name>] [--json]
+                                                List stored references
+  ${cliName()} env [add | rm | rename | use]         Manage environments (dev, staging, prod)
   ${cliName()} refs [--by-key]                       Show which project files reference which secrets
   ${cliName()} ui                                    Browse and manage the vault full screen
-  ${cliName()} rm <scope>/<KEY> --yes                Remove a secret
-  ${cliName()} run -- <command>                      Run a command with references resolved
-  ${cliName()} exec -- <command>                     Run a command with the hook wired in
-  ${cliName()} resolve ks:<scope>/<KEY>             Print one resolved value
+  ${cliName()} rm <scope>/<KEY> [--env <name>] --yes Remove a secret
+  ${cliName()} run [--env <name>] -- <command>       Run a command with references resolved
+  ${cliName()} exec [--env <name>] -- <command>      Run a command with the hook wired in
+  ${cliName()} resolve ks:<scope>/<KEY> [--env <name>]
+                                                Print one resolved value
   ${cliName()} daemon <serve|start|stop|status>      Manage the resolver daemon
   ${cliName()} sync setup | setup <url> | status | devices | off
                                                 Sync the vault between your devices
@@ -59,7 +66,8 @@ const COMMANDS = `Usage:
 
 Scopes are explicit: "global" or a project name. A reference resolves in exactly
 one scope — there is no fallback. In an env file, KEY=ks:<scope> reads the key
-named like the variable, and ks:<scope>/<KEY> any other key.`;
+named like the variable, and ks:<scope>/<KEY> any other key. A key has one value
+for every environment, or one per environment; where the code runs picks it.`;
 
 export async function runCli(argv: string[]): Promise<number> {
   // FIRST, before any command and before anything reads a KERSTEL_* setting:
@@ -160,6 +168,8 @@ async function dispatch(command: string, args: string[]): Promise<number> {
       return await daemonCommand(args);
     case "doctor":
       return await doctorCommand(args);
+    case "env":
+      return await envCommand(args);
     case "sync":
       return await syncCommand(args);
     case "scan":

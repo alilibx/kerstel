@@ -62,7 +62,7 @@ The goal is that a prod server gets exactly `myapp`'s prod values, an agent's sa
 
 - A vault starts with no environments, and every value is shared. That is every vault today, and it keeps working unchanged.
 - `ks env add <name>` adds an environment. The first one added also adds `dev`, the default on your devices, and says so: `Added prod. Your devices use dev unless you pick another: ks env use`.
-- `ks set KEY --env prod` on a key with a shared value asks once: `DATABASE_URL has one value for every environment. Give it a value per environment? The current value stays the value for dev and staging.` Yes copies the shared value into each other environment and sets prod. Without a terminal it refuses and says to pass `--per-env`.
+- `ks set KEY --env prod` on a key with a shared value refuses unless `--per-env` is given, and says what that does: the shared value stays the value in each other environment, and prod gets the new one. It doesn't ask instead, because `set` reads the value from stdin, so there is no terminal to ask on.
 - `ks set KEY --shared` on a per-environment key asks for one value and replaces every environment's value with it. The old values go to the encrypted backup, as with `init` and `move`.
 - `ks env rm <name>` refuses while any key has a value in it and names them, unless `--force`, which moves them to the backup. `ks env rename <old> <new>` renames in place.
 - `ks ls --env <name>` lists one environment. `ks ls` with environments shows a column per environment, with `shared` across all columns, `·` for a set value, and `missing` in the warning colour. No value is printed.
@@ -71,14 +71,15 @@ The goal is that a prod server gets exactly `myapp`'s prod values, an agent's sa
 
 References name a scope and a key, never an environment. The environment is decided where the code runs, in this order:
 
-1. `--env <name>` on `run`, `exec` and `resolve`, for one command.
-2. `KERSTEL_ENV` in the shell's environment. Like every `KERSTEL_*` setting, it is ignored when an env file in the working directory names it (product spec §5), so a committed file can't choose.
-3. `ks env use <name>` in a checkout, stored on that checkout's `projects` row. `ks env use --reset` clears it.
-4. The device's default: `dev` on your devices, and on a machine its only granted environment (§8.3).
+1. `--env <name>` on `run`, `exec`, `resolve`, `get` and `ui`, for one command.
+2. The environment of the `kerstel run` or `kerstel exec` that started the process, carried in a ticket (below). It outranks step 3 so that `ks run --env staging -- npm run dev` keeps every wired script inside it in staging, even in a shell that exports `KERSTEL_ENV=dev`.
+3. `KERSTEL_ENV` in the shell's environment. Like every `KERSTEL_*` setting, it is ignored when an env file in the working directory names it (product spec §5), so a committed file can't choose.
+4. `ks env use <name>` in a checkout, stored on that checkout's `projects` row. `ks env use --reset` clears it.
+5. The device's default: `dev` on your devices, and on a machine its only granted environment (§8.3).
 
 `NODE_ENV` is never read. `NODE_ENV=production next build` on a laptop is a normal local build, not a request for prod values.
 
-A project's files can't choose the environment at any step, which matters because a cloned repository is untrusted (product spec §6.2). The hook doesn't read an environment from `process.env`. `kerstel exec` decides it on the CLI side, writes it into a short-lived run ticket under `~/.kerstel/runs/` (mode `0600`, inside the `0700` home), and passes the ticket's path. The daemon accepts only tickets inside that directory, so a path the project sets points nowhere useful. Child processes inherit the ticket, so `npm run dev` and everything it spawns use one environment.
+A project's files can't choose the environment at any step, which matters because a cloned repository is untrusted (product spec §6.2). The hook never sends a bare environment name. `kerstel exec` and `kerstel run` decide the environment on the CLI side and hand the child `KERSTEL_ENV_TICKET=<environment>.<mac>`. The MAC is an HMAC-SHA256 under a per-machine key in `~/.kerstel/env-ticket.key` (mode `0600`, inside the `0700` home, created on first use). The hook reads the ticket once, at startup, before app code can load a dotenv file over it, and passes it on with each read. The daemon and the CLI check the MAC, and refuse a ticket that fails, saying so, rather than ignoring it. So a committed `.env` that sets `KERSTEL_ENV_TICKET` gets an error, not prod values. Child processes inherit the ticket, so `npm run dev` and everything it spawns use one environment. A ticket is stateless: it survives daemon restarts and needs no cleanup, and a long-running app keeps working. A process started without one (a vault with no environments when it started, say) reads in the environment the daemon picks for its working directory, steps 4 and 5. *(Builder's call: the first draft kept tickets as files under `~/.kerstel/runs/`, which needed cleanup and broke apps that outlived their `exec`.)*
 
 A per-environment key with no value in the chosen environment fails like a missing key, naming the environment: `DATABASE_URL has no value for staging. Set one with: ks set DATABASE_URL --env staging`. It never falls back to a shared or other value.
 
@@ -95,7 +96,7 @@ A per-environment key with no value in the chosen environment fails like a missi
 
 Schema 6 rebuilds `secrets` so the unique key becomes `(scope, key, environment)`, with `''` for a shared value. SQLite can't drop the old `UNIQUE(scope, key)` in place. The rebuild keeps every `id` and follows the v3 migration's warning about `ON DELETE SET NULL`. A shared value is stored with `environment = ''`. The store enforces "shared or per-environment, never both" in the same transaction as each write.
 
-It also adds an `environments(name PRIMARY KEY, created_at)` table, an `environment` column on `projects` (the checkout's `ks env use`), on `sync_state`'s primary key, and on `audit_log`. A shared value is logged with the environment it was read in.
+It also adds an `environments(name PRIMARY KEY, created_at)` table, an `environment` column on `projects` (the checkout's `ks env use`), and one on `audit_log`. A shared value is logged with the environment it was read in. `sync_state` gains the environment in its primary key with part B, which is when per-environment values first sync.
 
 ## 5. What syncs, and to whom
 
@@ -276,8 +277,9 @@ Every removal ends with what Kerstel can't do: `prod-1 could read 12 keys in mya
 
 | Part | Delivers | Depends on |
 | --- | --- | --- |
-| A. Environments, local | §4: values, `env`, `--env`, `init`, schema 6 | none |
-| B. Sliced, signed sync | §6, §7, §9, §11, with owners only: no visible change except environments syncing | A |
+| A1. Environments, local | §4.1, §4.2, §4.4: values, `env`, `--env`, schema 6, the ticket. Until B, a synced vault refuses environments, and `sync setup` and `join` refuse a vault that has them. `move` skips per-environment keys. `uninstall` restores each file from its environment (`environmentForEnvFile`). | none |
+| A2. `init` reads environments | §4.3 | A1 |
+| B. Sliced, signed sync | §6, §7, §9, §11, with owners only: no visible change except environments syncing | A1 |
 | C. Machines | §8, §10 | B |
 
 ## 13. Open questions

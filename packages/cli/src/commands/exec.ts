@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { openContext } from "../context";
+import { TICKET_VARIABLE, environmentFor, issueTicket, takeEnvFlag } from "../environment";
 import { ensureDaemon } from "../daemon/client";
 import { findShadowedBinaries, shadowedBinaryMessage } from "../init/shadow";
 import { fail } from "../output";
@@ -29,6 +30,11 @@ export function buildExecEnv(options: {
   /** Path of the session token file. The token itself never enters an environment. */
   tokenFile: string;
   hookDir: string;
+  /**
+   * The environment ticket for the child (environment.ts), or null for a
+   * vault with no environments, which removes any inherited one.
+   */
+  ticket?: string | null;
 }): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(options.base)) {
@@ -47,6 +53,8 @@ export function buildExecEnv(options: {
   // and all of its own children -- still valid, for as long as the daemon that
   // issued it keeps running. Nothing reads it any more; drop it.
   delete env.KERSTEL_TOKEN;
+  if (options.ticket) env[TICKET_VARIABLE] = options.ticket;
+  else if (options.ticket === null) delete env[TICKET_VARIABLE];
 
   const preload = preloadPathFor(options.hookDir);
   const existing = env.NODE_OPTIONS ?? "";
@@ -100,11 +108,17 @@ export function withBunPreload(command: string[], hookDir: string): string[] {
   return [executable as string, `--preload=${preload}`, ...rest];
 }
 
-export async function execCommand(args: string[]): Promise<number> {
+export async function execCommand(rawArgs: string[]): Promise<number> {
+  const flags = takeEnvFlag(rawArgs);
+  if (flags.error) {
+    fail(flags.error);
+    return 2;
+  }
+  const args = flags.rest;
   const separator = args.indexOf("--");
   const command = separator === -1 ? args : args.slice(separator + 1);
   if (command.length === 0) {
-    fail(`Usage: ${cliName()} exec -- <command> [args...]`);
+    fail(`Usage: ${cliName()} exec [--env <name>] -- <command> [args...]`);
     return 2;
   }
 
@@ -138,7 +152,19 @@ export async function execCommand(args: string[]): Promise<number> {
   // daemon mints it, and the child gets only the path of its file.
   const ctx = await openContext();
   const { hookDir, hookInstall } = ctx;
-  ctx.vault.close();
+  // Decided here, on the CLI side, where KERSTEL_ENV named in a project's env
+  // file has already been dropped, and handed to the hook as a ticket it
+  // can't forge. Environments and machines spec §4.2.
+  let choice;
+  try {
+    choice = environmentFor(ctx.vault, { flag: flags.env });
+  } finally {
+    ctx.vault.close();
+  }
+  if (!choice.ok) {
+    fail(choice.message);
+    return 1;
+  }
 
   if (!hookInstall.installed) {
     fail(
@@ -160,6 +186,12 @@ export async function execCommand(args: string[]): Promise<number> {
   }
   client.close();
 
-  const env = buildExecEnv({ base: process.env, socketPath: socketPath(), tokenFile: tokenPath(), hookDir });
+  const env = buildExecEnv({
+    base: process.env,
+    socketPath: socketPath(),
+    tokenFile: tokenPath(),
+    hookDir,
+    ticket: choice.environment === null ? null : issueTicket(choice.environment),
+  });
   return await spawnChild(withBunPreload(command, hookDir), env);
 }

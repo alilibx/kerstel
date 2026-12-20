@@ -208,7 +208,7 @@ test("an empty log with a date says since, and with hours says last", async () =
 test("shouldRotate is false when the secret cannot be read", () => {
   const v = memVault();
   v.setSecret({ scope: "global", key: "OPENAI_API_KEY" }, CREDENTIAL);
-  v.getSecret = () => {
+  v.lookupSecret = () => {
     throw new Error("corrupt record");
   };
   const r = { id: 1, ts: Date.now() + 10, event: "reveal" as const, scope: "global", key: "OPENAI_API_KEY", pid: 1, processName: "kerstel", chain: null, project: null };
@@ -241,8 +241,8 @@ test("the rotation check decrypts each secret once, however often it was reveale
   const v = memVault();
   v.setSecret({ scope: "global", key: "OPENAI_API_KEY" }, CREDENTIAL);
   let reads = 0;
-  const get = v.getSecret.bind(v);
-  v.getSecret = (ref) => (reads++, get(ref));
+  const lookup = v.lookupSecret.bind(v);
+  v.lookupSecret = (ref, environment) => (reads++, lookup(ref, environment));
   const check = rotationCheck(v);
   const mk = (id: number) => ({ id, ts: Date.now() + 10, event: "reveal" as const, scope: "global", key: "OPENAI_API_KEY", pid: 1, processName: "kerstel", chain: null, project: null });
   for (let i = 0; i < 20; i++) expect(check(mk(i))).toBe(true);

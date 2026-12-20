@@ -374,6 +374,7 @@ export async function enableSync(
       fail(`Sync is already on for this vault. Run ${cliName()} sync status to see where.`);
       return 1;
     }
+    if (environmentsBlockSync(ctx.vault)) return 1;
     const secrets = ctx.vault.listSecrets();
     const scopes = new Set(secrets.map((s) => s.scope));
     const device = thisDevice(deps);
@@ -1216,6 +1217,7 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       fail(`Sync is already on for this vault. To join another one, run ${cliName()} sync off first.`);
       return 1;
     }
+    if (environmentsBlockSync(ctx.vault)) return 1;
     const keys = generateDeviceKeys();
     const deviceId = newId();
     const me = thisDevice(deps);
@@ -1405,4 +1407,19 @@ async function removeDevice(args: string[], deps: SyncDeps, open: () => Promise<
   } finally {
     ctx.vault.close();
   }
+}
+
+/**
+ * Environments don't sync until sync carries them (environments and machines
+ * spec §11): sync payloads have no environment, so a per-environment value
+ * would arrive elsewhere as the key's only value. Refused, and says so.
+ */
+function environmentsBlockSync(vault: Vault): boolean {
+  const environments = vault.listEnvironments();
+  if (environments.length === 0) return false;
+  fail(
+    `This vault has environments (${environments.join(", ")}), and environments don't sync yet. They will in a later release. ` +
+      `To sync now, give each key one value again with ${cliName()} set <scope>/<KEY> --shared, then remove the environments with ${cliName()} env rm.`,
+  );
+  return true;
 }

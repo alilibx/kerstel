@@ -62,6 +62,45 @@ export function readProjectRows(file: string): ProjectRecord[] {
 }
 
 /** This folder's row, if `init` or `ks move` registered it. */
+/**
+ * The vault's environments and the checkout containing `dir` with its `ks env
+ * use`, read without the data key like readProjectRows: neither is encrypted.
+ * A vault from before schema 6 has no environments. Absent or unreadable is none.
+ */
+export function readEnvironmentFacts(
+  file: string,
+  dir: string | null,
+): { environments: string[]; checkout: { rootPath: string; environment: string | null } | null } {
+  const none = { environments: [], checkout: null };
+  if (!existsSync(file)) return none;
+  let db: Database | null = null;
+  try {
+    db = new Database(file, { readonly: true });
+    const tables = new Set(
+      db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name),
+    );
+    if (!tables.has("environments")) return none;
+    const environments = db
+      .query<{ name: string }, []>("SELECT name FROM environments ORDER BY name")
+      .all()
+      .map((r) => r.name);
+    const row = dir
+      ? db
+          .query<{ root_path: string; environment: string | null }, { $dir: string }>(
+            `SELECT root_path, environment FROM projects
+             WHERE $dir = root_path OR substr($dir, 1, length(root_path) + 1) = root_path || '/'
+             ORDER BY length(root_path) DESC LIMIT 1`,
+          )
+          .get({ $dir: canonicalRoot(dir) })
+      : null;
+    return { environments, checkout: row ? { rootPath: row.root_path, environment: row.environment } : null };
+  } catch {
+    return none;
+  } finally {
+    db?.close();
+  }
+}
+
 export function projectForRoot(projects: ProjectRecord[], root: string): ProjectRecord | null {
   const target = canonicalRoot(root);
   return projects.find((p) => canonicalRoot(p.rootPath) === target) ?? null;

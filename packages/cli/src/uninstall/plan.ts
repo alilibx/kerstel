@@ -8,7 +8,8 @@ import { maskForDisplay, maskPackageJsonForDisplay } from "../init/display";
 import { entries, parseDotenv, restoreLineValue, serializeDotenv } from "../init/dotenv-file";
 import { scanProjectRefs, unreachableReason } from "../project-refs";
 import { backupsDir } from "../paths";
-import { parseReference } from "../reference";
+import { environmentForEnvFile } from "../environment";
+import { formatReference, parseReference, type SecretRef } from "../reference";
 import type { Vault } from "../vault/store";
 import { restoreGitignore, unwirePackageJson } from "./unwire";
 
@@ -164,7 +165,7 @@ function movedValues(
   }
   const keys = new Set<string>();
   for (const entry of saved) {
-    if (vault.getSecret({ scope: entry.scope, key: entry.key }) === entry.value) continue;
+    if (vaultHolds(vault, { scope: entry.scope, key: entry.key }, entry.value)) continue;
     if (restoredPairs.has(`${entry.key}\n${entry.value}`)) continue;
     keys.add(entry.key);
   }
@@ -237,6 +238,9 @@ function collapsedValues(
 export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
   const plan = emptyPlan();
   const projects = vault.listProjects();
+  const environments = vault.listEnvironments();
+  /** Per key, the environments some restored file took a value from. */
+  const restoredIn = new Map<string, Set<string>>();
   // Unresolvable and unused come from the same scan `kerstel refs` shows, so
   // the two can never disagree about what is referenced. Terminal UI spec §3.1.
   const refs = scanProjectRefs(
@@ -284,10 +288,26 @@ export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
     // exactly the files this plan restores.
     for (const file of checkout.files) {
       const copy = parseDotenv(file.original);
+      // Each file gets its own environment's value: `.env.production` the
+      // prod one, `.env` the default's. Environments and machines spec §4.
+      const environment = environmentForEnvFile(file.name, environments);
       for (const line of file.references) {
-        // A secret the vault lacks is already in `plan.unresolvable`.
-        const value = vault.getSecret(line.ref);
-        if (value !== null) restoreLineValue(copy, line.index, value);
+        const found = vault.lookupSecret(line.ref, environment);
+        if (found.found) {
+          restoreLineValue(copy, line.index, found.value);
+          const id = `${line.ref.scope}/${line.ref.key}`;
+          restoredIn.set(id, (restoredIn.get(id) ?? new Set()).add(found.environment));
+        }
+        // A secret the vault lacks is already in `plan.unresolvable`. One with
+        // no value for this file's environment is not, and restoring around
+        // it would leave a reference where the value was.
+        else if (found.reason === "no-value-here") {
+          plan.unresolvable.push({
+            project: project.name,
+            file: file.name,
+            reference: `${formatReference(line.ref.scope, line.ref.key)} (no value for ${environment ?? "any environment"})`,
+          });
+        }
       }
       const after = serializeDotenv(copy);
       restoredContents.set(file.name, after);
@@ -361,6 +381,20 @@ export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
   const everyRestored = [...restoredByScope.values()].flat();
   for (const scope of orphanBackupScopes(registeredScopes)) scan(scope, everyRestored);
 
+  // A per-environment value no restored file takes (a staging value, with no
+  // .env.staging anywhere) is deleted with the vault. A key nothing references
+  // is already in `unused`, whole.
+  const unusedWhole = new Set(plan.unused);
+  for (const secret of vault.listSecrets()) {
+    if (!secret.environments) continue;
+    const id = `${secret.scope}/${secret.key}`;
+    if (unusedWhole.has(formatReference(secret.scope, secret.key))) continue;
+    const restored = restoredIn.get(id);
+    if (!restored) continue;
+    for (const environment of secret.environments) {
+      if (!restored.has(environment)) plan.unused.push(`${formatReference(secret.scope, secret.key)} in ${environment}`);
+    }
+  }
   return plan;
 }
 
@@ -387,4 +421,12 @@ export function hasLoss(plan: UninstallPlan): boolean {
       plan.unreadableBackups.length >
     0
   );
+}
+
+/** Whether the vault holds `value` for this key, as its shared value or in any environment. */
+function vaultHolds(vault: Vault, ref: SecretRef, value: string): boolean {
+  const stored = vault.describeSecret(ref);
+  if (!stored) return false;
+  if (stored.environments === null) return vault.getSecret(ref) === value;
+  return stored.environments.some((environment) => vault.getSecret(ref, environment) === value);
 }

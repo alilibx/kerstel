@@ -76,7 +76,13 @@ test("ls --json lists references as JSON and never values", async () => {
   expect(out).not.toContain("value-b");
   const listed = JSON.parse(out);
   expect(listed.map((s: { reference: string }) => s.reference).sort()).toEqual(["ks:global/A", "ks:my-app/B"]);
-  expect(listed[0]).toEqual({ scope: expect.any(String), key: expect.any(String), reference: expect.any(String), updatedAt: expect.any(Number) });
+  expect(listed[0]).toEqual({
+    scope: expect.any(String),
+    key: expect.any(String),
+    reference: expect.any(String),
+    updatedAt: expect.any(Number),
+    environments: null,
+  });
 
   capture();
   expect(await runCli(["ls", "--json"].concat(["--scope", "nothing-here"]))).toBe(0);

@@ -62,7 +62,8 @@ const table = (rows: string[][], options: { indent?: number; gap?: number }) =>
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const more = (shown: number, total: number) =>
   shown < total ? [`  ${theme.dim(`Showing ${shown} of ${total}. Use --limit to see more.`)}`] : [];
-const reference = (row: AuditRow) => (row.key === "" ? "—" : formatReference(row.scope, row.key));
+const reference = (row: AuditRow) =>
+  row.key === "" ? "—" : `${formatReference(row.scope, row.key)}${row.environment ? ` (${row.environment})` : ""}`;
 
 export async function auditCommand(args: string[]): Promise<number> {
   const options = parseArgs(args);
