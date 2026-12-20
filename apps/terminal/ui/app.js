@@ -9,10 +9,17 @@
   const $ = (id) => document.getElementById(id);
 
   // ---------- preferences (per machine, best effort) ----------
-  const prefs = (() => {
+  // Every window shares these, so a save writes only the keys it changes,
+  // on top of what is stored now, and never another window's stale copy.
+  const readPrefs = () => {
     try { return JSON.parse(localStorage.getItem("kerstel-terminal") || "{}"); } catch { return {}; }
-  })();
-  const savePrefs = () => { try { localStorage.setItem("kerstel-terminal", JSON.stringify(prefs)); } catch {} };
+  };
+  const prefs = readPrefs();
+  const savePrefs = (changes) => {
+    const stored = { ...readPrefs(), ...changes };
+    Object.assign(prefs, stored);
+    try { localStorage.setItem("kerstel-terminal", JSON.stringify(stored)); } catch {}
+  };
   const FONT_DEFAULT = 13.5;
   let fontSize = prefs.fontSize || FONT_DEFAULT;
 
@@ -208,7 +215,7 @@
   }
   function zoom(delta) {
     fontSize = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, fontSize + delta));
-    prefs.fontSize = fontSize; savePrefs();
+    savePrefs({ fontSize });
     for (const t of tabs.tabs) t.pane.setFontSize(fontSize);
     flash("zoom");
   }
@@ -222,7 +229,7 @@
   }
   function toggleHints() {
     hints.classList.toggle("off");
-    prefs.hideHints = hints.classList.contains("off"); savePrefs();
+    savePrefs({ hideHints: hints.classList.contains("off") });
     active()?.refit();
     flash("toggle");
   }
