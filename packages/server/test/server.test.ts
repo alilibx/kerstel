@@ -24,7 +24,7 @@ describe("health", () => {
   test("answers without a signature", async () => {
     const res = await anonymous(h, "GET", "/v1/health");
     expect(res.status).toBe(200);
-    expect(await body(res)).toEqual({ ok: true, version: "test", protocol: 1 });
+    expect(await body(res)).toEqual({ ok: true, version: "test", protocol: 1, formats: [1, 2] });
   });
 
   test("unknown paths are 404", async () => {

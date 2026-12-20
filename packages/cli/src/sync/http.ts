@@ -352,6 +352,8 @@ export interface Health {
   ok: boolean;
   version: string;
   protocol: number;
+  /** The sync formats the server speaks. Absent from a server before format 2: [1]. */
+  formats?: number[];
 }
 
 const encode = (body: unknown): Uint8Array | null => (body === undefined ? null : new TextEncoder().encode(JSON.stringify(body)));

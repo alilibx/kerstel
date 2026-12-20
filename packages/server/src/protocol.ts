@@ -3,8 +3,17 @@
  * Sync spec §9.2. The client imports this module, so it holds no server state.
  */
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
+import type { SignedAccessList } from "./access-list";
 
 export const PROTOCOL_PREFIX = "/v1";
+
+/**
+ * The sync formats this server speaks (environments spec, plan decision 3).
+ * Format 1: one sync key per vault. Format 2: slices, signed records, an
+ * access list.
+ */
+export const SYNC_FORMATS = [1, 2] as const;
+export type SyncFormat = (typeof SYNC_FORMATS)[number];
 
 /** Vault, device, pairing and record IDs: 16 random bytes, base64url, no padding. */
 export const ID_BYTES = 16;
@@ -20,6 +29,9 @@ export const LIMITS = {
   /** One request body. A key rotation re-uploads the whole vault, so this sits above vaultBytes. */
   bodyBytes: 12 * 1024 * 1024,
   devicesPerVault: 32,
+  /** A format-2 vault, owners and machines together (environments spec §9). Owners are capped by the access list. */
+  devicesPerVaultV2: 128,
+  slicesPerVault: 2000,
   openPairingsPerVault: 3,
   /** A sealed sync key or a sealed device name, decoded. */
   sealedBytes: 1024,
@@ -43,6 +55,10 @@ export const HEADERS = {
   timestamp: "kerstel-timestamp",
   signature: "kerstel-signature",
   enrollToken: "kerstel-enroll-token",
+  /** The client's Kerstel version, stored per device for display. */
+  version: "kerstel-version",
+  /** The highest sync format the client speaks. Absent: 1. */
+  syncFormat: "kerstel-sync-format",
 } as const;
 
 export type ErrorCode =
@@ -59,6 +75,8 @@ export type ErrorCode =
   | "vault_full"
   | "too_large"
   | "rate_limited"
+  | "format_upgraded"
+  | "devices_outdated"
   | "internal";
 
 export interface ErrorBody {
@@ -158,15 +176,26 @@ export interface DeviceInput {
 export interface CreateVaultBody {
   vaultId: string;
   device: DeviceInput;
-  /** The first sync key, sealed to `device.encPub`. Epoch 1. */
+  /** The first sync key, sealed to `device.encPub`. Epoch 1. In format 2, the directory key. */
   sealedKey: string;
+  /** 2 for a sliced vault. Absent: 1. */
+  format?: SyncFormat;
+  /** Format 2: access list version 1, naming this device as its only owner and signed by it. */
+  accessList?: SignedAccessList;
+  /** Format 2: the directory, sealed with the directory key. */
+  directory?: string;
 }
 
 export interface RecordOut {
   id: string;
   rev: number;
-  /** The sealed payload, or null for a deletion. */
+  /** The sealed payload, or null for a deletion. Format 2 always has one: a deletion is signed. */
   blob: string | null;
+  /** Format 2: the record's slice and that slice's key epoch. */
+  slice?: string;
+  sliceEpoch?: number;
+  /** Format 2: the writer says this is a deletion, so the server may prune it. */
+  gone?: boolean;
 }
 
 export interface PullResponse {
@@ -177,8 +206,19 @@ export interface PullResponse {
 }
 
 export interface PushBody {
+  /** Format 1: the sync key's epoch. Format 2 checks each record's slice epoch instead. */
   epoch: number;
-  records: { id: string; baseRev: number; blob: string | null }[];
+  records: PushRecord[];
+}
+
+export interface PushRecord {
+  id: string;
+  baseRev: number;
+  blob: string | null;
+  /** Format 2. */
+  slice?: string;
+  sliceEpoch?: number;
+  gone?: boolean;
 }
 
 export interface PushResponse {
@@ -195,6 +235,10 @@ export interface AddDeviceBody {
   sealedKey: string;
   /** The pairing slot this device answered, which is marked accepted. */
   pairingId?: string;
+  /** Format 2: the next access list version, with the new device in it. */
+  accessList?: SignedAccessList;
+  /** Format 2: every slice key the new device may read, sealed to it, by slice ID. */
+  sliceKeys?: Record<string, string>;
   /**
    * Required with `pairingId`: the 32-byte HMAC, keyed by the pairing secret,
    * over "kerstel pairing-confirm v1" ‖ vaultId ‖ device.id ‖ epoch ‖ sealedKey.
@@ -212,6 +256,10 @@ export interface DeviceOut {
   addedAt: number;
   addedBy: string | null;
   lastSeen: number | null;
+  /** The Kerstel version the device last sent, or null before it sent one. */
+  version?: string | null;
+  /** The highest sync format the device last said it speaks. Null: it never said, so 1. */
+  syncFormat?: number | null;
 }
 
 export interface RotateBody {
@@ -234,6 +282,51 @@ export interface RotateBody {
   sealedKeys: Record<string, string>;
   /** Every live record, re-encrypted under the new key with its new ID. */
   records: { id: string; blob: string }[];
+}
+
+/** Format 2: one slice, as a rotation or `POST /slices` sends it. */
+export interface SliceInput {
+  id: string;
+  epoch: number;
+  /** The slice's name, sealed with its own key. */
+  sealedName: string;
+  /** The slice key, sealed to each device that may read the slice, by device ID. */
+  sealedKeys: Record<string, string>;
+}
+
+/** Format 2: a slice whose key is sealed to the caller. */
+export interface SliceOut {
+  id: string;
+  epoch: number;
+  sealedName: string;
+  sealedKey: string;
+}
+
+export interface KeysResponse {
+  epoch: number;
+  /** The sync key (format 1) or the directory key (format 2), sealed to the caller. Null for a device holding no directory key. */
+  sealedKey: string | null;
+  /** Format 2. */
+  slices?: SliceOut[];
+}
+
+/**
+ * Format 2: a rotation, or a format-1 vault's upgrade to format 2 (spec §11).
+ * Replaces the directory key, every slice's key, every record and the access
+ * list in one transaction.
+ */
+export interface RotateBodyV2 extends Omit<RotateBody, "records"> {
+  format: 2;
+  slices: SliceInput[];
+  records: { id: string; slice: string; blob: string }[];
+  accessList: SignedAccessList;
+  directory: string;
+}
+
+export interface DirectoryOut {
+  /** 0 before any device wrote one. */
+  rev: number;
+  blob: string | null;
 }
 
 export interface PairingSlotOut {

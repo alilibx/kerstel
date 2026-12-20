@@ -23,21 +23,21 @@ const TAG = 16;
 /** Payloads are padded to a multiple of this, so a value's length hides within its bucket. */
 export const PAD = 256;
 
-function concat(...parts: (string | Buffer | number)[]): Buffer {
+export function concat(...parts: (string | Buffer | number)[]): Buffer {
   return Buffer.concat(
     parts.map((p) => (typeof p === "number" ? Buffer.from(String(p)) : typeof p === "string" ? Buffer.from(p) : p)),
   );
 }
 
 /** AES-256-GCM: nonce ‖ ciphertext ‖ tag. */
-function seal(key: Buffer, plaintext: Buffer, ad: Buffer): Buffer {
+export function seal(key: Buffer, plaintext: Buffer, ad: Buffer): Buffer {
   const nonce = randomBytes(NONCE);
   const cipher = createCipheriv(AES, key, nonce);
   cipher.setAAD(ad);
   return Buffer.concat([nonce, cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
 }
 
-function open(key: Buffer, sealed: Buffer, ad: Buffer): Buffer {
+export function open(key: Buffer, sealed: Buffer, ad: Buffer): Buffer {
   if (sealed.length < NONCE + TAG) throw new Error("Sealed data is too short.");
   const decipher = createDecipheriv(AES, key, sealed.subarray(0, NONCE));
   decipher.setAAD(ad);
@@ -72,7 +72,7 @@ export function importPrivateKey(der: string): KeyObject {
   return createPrivateKey({ key: Buffer.from(der, "base64url"), format: "der", type: "pkcs8" });
 }
 
-function x25519Public(raw: string): KeyObject {
+export function x25519Public(raw: string): KeyObject {
   return createPublicKey({ key: { kty: "OKP", crv: "X25519", x: raw }, format: "jwk" });
 }
 
