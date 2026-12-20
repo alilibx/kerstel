@@ -95,6 +95,11 @@ export function createFormat2(ctx: Format2Context) {
 
   /** Checks `next` follows the latest version (or is version 1 when there is none yet), and stores it. */
   function acceptAccessList(vaultId: string, previous: TrustedAccessList | null, next: SignedAccessList): AccessList {
+    // A version this server already holds means the caller signed against an
+    // older list: another owner changed it since. It can fetch and retry.
+    if (previous !== null && next.version <= previous.list.version) {
+      fail(409, "vault_moved", `The access list is at version ${previous.list.version} already. Fetch it, then try again.`);
+    }
     let trusted: TrustedAccessList;
     try {
       trusted = checkNextAccessList(previous, next, vaultId);
@@ -271,7 +276,9 @@ export function createFormat2(ctx: Format2Context) {
         "SELECT epoch, sealed FROM sealed_keys WHERE vault_id = ? AND device_id = ?",
       )
       .get(caller.vault_id, caller.id);
-    const vault = db.query<{ epoch: number }, [string]>("SELECT epoch FROM vaults WHERE id = ?").get(caller.vault_id)!;
+    const vault = db
+      .query<{ epoch: number; upgradeProof: string | null }, [string]>("SELECT epoch, upgrade_proof AS upgradeProof FROM vaults WHERE id = ?")
+      .get(caller.vault_id)!;
     const slices = db
       .query<SliceOut, [string, string]>(
         `SELECT s.id AS id, k.epoch AS epoch, s.sealed_name AS sealedName, k.sealed AS sealedKey
@@ -280,6 +287,7 @@ export function createFormat2(ctx: Format2Context) {
       )
       .all(caller.vault_id, caller.id);
     const out: KeysResponse = { epoch: dir?.epoch ?? vault.epoch, sealedKey: dir?.sealed ?? null, slices };
+    if (vault.upgradeProof !== null) out.upgradeProof = vault.upgradeProof;
     return json(200, out);
   }
 
@@ -438,6 +446,11 @@ export function createFormat2(ctx: Format2Context) {
       if (next.version !== 1) fail(400, "bad_request", "An upgrade starts the access list at version 1.");
       list = acceptAccessList(vaultId, null, next);
       if (list.devices.some((d) => d.role !== "owner")) fail(400, "bad_request", "An upgrade makes every device an owner.");
+      // An HMAC under the old sync key, which the server cannot check: it
+      // keeps it for the devices still on format 1, which can (spec §11).
+      const proof = sealed(body.upgradeProof, "upgradeProof", 64);
+      if (base64urlBytes(proof) !== 32) fail(400, "bad_request", "upgradeProof must be 32 bytes.");
+      db.query("UPDATE vaults SET upgrade_proof = ? WHERE id = ?").run(proof, vaultId);
     } else {
       const previous = latest(vaultId);
       if (entryOf(previous.list, caller.id)?.role !== "owner") fail(403, "forbidden", "Only an owner can replace the keys.");
@@ -518,5 +531,5 @@ export function createFormat2(ctx: Format2Context) {
     db.query("UPDATE vaults SET format = 2 WHERE id = ?").run(vaultId);
   }
 
-  return { initVault, pull, push, keys, createSlices, accessLists, readDirectory, writeDirectory, addDevice, removeSelf, rotate };
+  return { initVault, pull, push, keys, createSlices, accessLists, readDirectory, writeDirectory, addDevice, removeSelf, rotate, owner };
 }

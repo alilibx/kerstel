@@ -263,6 +263,38 @@ describe("devices and the access list", () => {
   });
 });
 
+describe("owner-only changes", () => {
+  test("a machine can neither delete the vault nor open, read or close a pairing", async () => {
+    const { owner, chain } = await v2Vault();
+    const machine = new Device(h, owner.vaultId);
+    expect((await addDevice(owner, chain, machine, [entryOf(owner), entryOf(machine, "machine")], {})).status).toBe(201);
+    const pairingId = newId();
+    const base = `/v1/vaults/${owner.vaultId}`;
+    expect((await v2(machine, "POST", `${base}/pairings`, { pairingId })).status).toBe(403);
+    expect((await v2(owner, "POST", `${base}/pairings`, { pairingId })).status).toBe(201);
+    expect((await v2(machine, "GET", `${base}/pairings/${pairingId}`)).status).toBe(403);
+    expect((await v2(machine, "DELETE", `${base}/pairings/${pairingId}`)).status).toBe(403);
+    expect((await v2(machine, "DELETE", base)).status).toBe(403);
+    expect(h.db.query("SELECT COUNT(*) AS n FROM vaults").get()).toEqual({ n: 1 });
+    expect((await v2(owner, "DELETE", base)).status).toBe(204);
+  });
+
+  test("a list signed against an older version is told the vault moved, so the caller can retry", async () => {
+    const { owner, chain } = await v2Vault();
+    const laptop = new Device(h, owner.vaultId);
+    const phone = new Device(h, owner.vaultId);
+    // Both lists follow version 1: the second to arrive is stale.
+    const first = chain.next([entryOf(owner), entryOf(laptop)], owner);
+    const second = chain.next([entryOf(owner), entryOf(phone)], owner);
+    const add = (d: Device, accessList: SignedAccessList) =>
+      v2(owner, "POST", `/v1/vaults/${owner.vaultId}/devices`, { device: d.input(), epoch: 1, sealedKey: blob(80), accessList, sliceKeys: {} });
+    expect((await add(laptop, first)).status).toBe(201);
+    const stale = await add(phone, second);
+    expect(stale.status).toBe(409);
+    expect((await body(stale)).error).toBe("vault_moved");
+  });
+});
+
 describe("the directory", () => {
   test("is written with compare-and-swap", async () => {
     const { owner } = await v2Vault();
@@ -299,6 +331,7 @@ describe("rotation and upgrade", () => {
           accessList,
           directory: blob(),
           directoryRev: 0,
+          upgradeProof: blob(32),
         },
       };
     };
@@ -308,10 +341,16 @@ describe("rotation and upgrade", () => {
     expect((await body(early)).error).toBe("devices_outdated");
 
     await v2(laptop, "GET", `/v1/vaults/${owner.vaultId}/keys`);
+    const { body: unproven } = upgrade();
+    delete (unproven as Record<string, unknown>).upgradeProof;
+    expect((await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/epochs`, unproven)).status).toBe(400);
     const { body: request, accessList } = upgrade();
     const res = await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/epochs`, request);
     expect(res.status).toBe(200);
     chain.accept(accessList);
+    // Kept for the devices still on format 1, which check it with the old key.
+    const keys = await body(await v2(laptop, "GET", `/v1/vaults/${owner.vaultId}/keys`));
+    expect(keys.upgradeProof).toBe(request.upgradeProof);
     expect(h.db.query("SELECT format, epoch FROM vaults").get()).toEqual({ format: 2, epoch: 2 });
     const pulled = await body(await v2(laptop, "GET", `/v1/vaults/${owner.vaultId}/records?since=0&full=1`));
     expect(pulled.records).toHaveLength(1);
