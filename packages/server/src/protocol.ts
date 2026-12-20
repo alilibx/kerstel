@@ -308,6 +308,13 @@ export interface KeysResponse {
   sealedKey: string | null;
   /** Format 2. */
   slices?: SliceOut[];
+  /**
+   * Format 2, for a vault upgraded from format 1: HMAC-SHA256 under the old
+   * sync key over "kerstel upgrade v1" ‖ vaultId ‖ the new epoch ‖ the hash of
+   * access list version 1. A device still on format 1 checks it before it
+   * trusts the upgrade.
+   */
+  upgradeProof?: string;
 }
 
 /**
@@ -327,6 +334,8 @@ export interface RotateBodyV2 extends Omit<RotateBody, "records"> {
    * directory has moved on since, as for `baseRevision`.
    */
   directoryRev: number;
+  /** Required for an upgrade from format 1: see `KeysResponse.upgradeProof`. */
+  upgradeProof?: string;
 }
 
 export interface DirectoryOut {

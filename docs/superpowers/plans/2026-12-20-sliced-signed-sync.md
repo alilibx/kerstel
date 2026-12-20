@@ -35,12 +35,14 @@ Two PRs, stacked on part A1 (#136):
 | every `/v1/vaults/:id/...` | stores `Kerstel-Version` and `Kerstel-Sync-Format` on the device; a format-2 vault refuses a format-1 client |
 | `GET /records` | each record gains `slice`, `sliceEpoch` and `gone`; only slices the caller's grants cover |
 | `POST /records` | each record names its `slice` and `sliceEpoch`, has a blob, may say `gone`; only slices the caller may write; slice epoch must be current |
-| `GET /keys` | adds `slices: [{ id, epoch, sealedName, sealedKey }]` sealed to the caller |
+| `GET /keys` | adds `slices: [{ id, epoch, sealedName, sealedKey }]` sealed to the caller, and the `upgradeProof` of an upgraded vault |
 | `POST /slices` | new slices with their names and keys sealed to the owners |
 | `GET /access-lists?since=n`, `GET /directory`, `PUT /directory` | new |
 | `POST /devices` | adds `accessList` and `sliceKeys` for the new device |
 | `DELETE /devices/:self` | adds `accessList` without the device |
-| `POST /epochs` | a format-2 rotation, or a format-1 vault's upgrade: directory key, every slice with a new epoch and key, records re-signed, access list, directory blob and the `directoryRev` it merged. 409 `vault_moved` when the records, the directory or the slice list moved on since the device read them: a rotation must name exactly the vault's slices |
+| `POST /epochs` | a format-2 rotation, or a format-1 vault's upgrade: directory key, every slice with a new epoch and key, records re-signed, access list, directory blob and the `directoryRev` it merged. 409 `vault_moved` when the records, the directory or the slice list moved on since the device read them: a rotation must name exactly the vault's slices. An upgrade carries `upgradeProof`, an HMAC under the old sync key over `kerstel upgrade v1` ‖ vault ID ‖ new epoch ‖ the hash of access list version 1, which the server keeps for devices still on format 1 |
+| `POST /pairings`, `GET` and `DELETE /pairings/:id`, `DELETE /v1/vaults/:id` | owners only, in a format-2 vault |
+| any route that takes an access list | 409 `vault_moved` for a version the server already holds, so the caller fetches the list and tries again |
 
 Limits: 128 devices of which 32 owners, 2,000 slices (spec §9).
 

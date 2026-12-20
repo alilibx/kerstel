@@ -518,6 +518,7 @@ export function createApp(options: AppOptions): App {
   }
 
   function openPairing(caller: DeviceRow, body: Json): Response {
+    ownerOnly(caller);
     const pairingId = id(body.pairingId, "pairingId");
     const expiresAt = now() + TIMING.pairingTtlMs;
     db.transaction(() => {
@@ -540,12 +541,14 @@ export function createApp(options: AppOptions): App {
   }
 
   function readPairing(caller: DeviceRow, pairingId: string): Response {
+    ownerOnly(caller);
     const slot = getPairing(pairingId);
     if (!slot || slot.vault_id !== caller.vault_id) fail(404, "not_found", "The pairing code expired or does not exist.");
     return json(200, { payload: slot!.payload, expiresAt: slot!.expires_at });
   }
 
   function closePairing(caller: DeviceRow, pairingId: string): Response {
+    ownerOnly(caller);
     db.query("DELETE FROM pairings WHERE id = ? AND vault_id = ?").run(pairingId, caller.vault_id);
     return empty();
   }
@@ -573,7 +576,13 @@ export function createApp(options: AppOptions): App {
     );
   }
 
+  /** Format 2 leaves vault-wide changes to owners (spec §7). */
+  function ownerOnly(caller: DeviceRow): void {
+    if (requireVault(caller.vault_id).format === 2) f2.owner(caller);
+  }
+
   function deleteVault(caller: DeviceRow): Response {
+    ownerOnly(caller);
     db.query("DELETE FROM vaults WHERE id = ?").run(caller.vault_id);
     return empty();
   }

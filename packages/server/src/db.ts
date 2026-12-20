@@ -83,6 +83,8 @@ const MIGRATIONS: string[] = [
   // holds public keys and flags.
   `
   ALTER TABLE vaults ADD COLUMN format INTEGER NOT NULL DEFAULT 1;
+  -- Format 2: the upgrading device's HMAC under the old sync key, for devices still on format 1.
+  ALTER TABLE vaults ADD COLUMN upgrade_proof TEXT;
 
   ALTER TABLE devices ADD COLUMN kerstel_version TEXT;
   ALTER TABLE devices ADD COLUMN sync_format INTEGER;
