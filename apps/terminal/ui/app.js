@@ -215,6 +215,7 @@
     flash("split");
     measureMin(tab);
     if (!tab.layout.canSplit(pane, side)) { toast("There isn't room to split this pane."); return; }
+    closeFind(false); // the new pane takes the focus
     const fresh = newPane(pane.cwd || home || "/", tab.el);
     tab.layout.split(pane, side, fresh);
     renderLayout(tab);
@@ -227,8 +228,9 @@
   function focusPane(pane) {
     const tab = tabOf(pane);
     if (!tab || tab !== tabs.active) return;
-    if (tab.layout.focused === pane) return;
+    // Before the early return: a split has already moved the layout's focus here.
     if (findPane && findPane !== pane) closeFind(false);
+    if (tab.layout.focused === pane) return;
     tab.layout.focus(pane);
     paintLayout(tab);
     renderBar();
@@ -452,7 +454,10 @@
   findIn.addEventListener("input", () => runFind({ incremental: true }));
   findIn.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); runFind({ back: e.shiftKey }); }
-    else if (e.key === "Escape") { e.preventDefault(); closeFind(); }
+  });
+  // Esc closes the bar from any of its controls, not only the input.
+  findBar.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeFind(); }
   });
   for (const [id, key] of [["findCase", "caseSensitive"], ["findRegex", "regex"]]) {
     const b = $(id);
