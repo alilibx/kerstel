@@ -29,7 +29,8 @@ body {
 .branch::before { content: "⎇ "; }
 
 .screen { min-height: 0; min-width: 0; padding: 12px 6px 6px 18px; }
-#term { height: 100%; }
+.pane { height: 100%; }
+.pane[hidden] { display: none; }
 .xterm .xterm-viewport { background: transparent !important; }
 .xterm-viewport::-webkit-scrollbar { width: 10px; }
 .xterm-viewport::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--bg); }
@@ -81,6 +82,40 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 .mac .top { padding: 0 110px 0 84px; }
+
+/* Tabs: from two tabs on, the top bar holds them instead of the folder and branch. */
+.top.multi { justify-content: flex-start; padding-left: 10px; }
+.mac .top.multi { padding-left: 84px; }
+.where[hidden], .tabs[hidden] { display: none; }
+.tabs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  display: flex; align-items: center; gap: 6px; flex: 0 1 190px; min-width: 76px; height: 26px; padding: 0 4px 0 11px;
+  border-radius: 7px; font: 12px var(--mono); color: var(--mute); cursor: default;
+}
+.tab:hover { background: rgb(255 255 255 / .035); }
+.tab.on { background: var(--surface); color: var(--text); }
+.tab.dragging { opacity: .5; }
+.tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+.tname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbranch { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.tbranch::before { content: "⎇ "; }
+.tdot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.tdot.ok { background: var(--accent); }
+.tdot.bad { background: var(--danger); }
+.tclose {
+  all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px;
+  font-size: 13px; line-height: 1; color: var(--faint); opacity: 0;
+}
+.tab:hover .tclose, .tab.on .tclose { opacity: 1; }
+.tclose:hover { background: var(--line); color: var(--text); }
+.tadd {
+  all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px;
+  font-size: 15px; color: var(--faint);
+}
+.tadd:hover { color: var(--text); background: rgb(255 255 255 / .04); }
+.tclose:focus-visible, .tadd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Top-bar Kerstel button */
 .top { position: relative; }

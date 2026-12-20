@@ -8,25 +8,26 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top" data-tauri-drag-region>
-    <div class="where" data-tauri-drag-region>
+  <header class="top" id="top" data-tauri-drag-region>
+    <div class="where" id="where" data-tauri-drag-region>
       <span id="cwd" data-tauri-drag-region>~</span>
       <span id="branch" class="branch" hidden></span>
     </div>
+    <div class="tabs" id="tabs" role="tablist" aria-label="Tabs" hidden data-tauri-drag-region></div>
     <button class="kbtn" id="kbtn" type="button" title="Kerstel">◆ Kerstel</button>
   </header>
 
   <div class="workspace">
-    <main class="screen"><div id="term"></div></main>
+    <main class="screen" id="screen"></main>
     <aside class="kpanel" id="kpanel" hidden aria-label="Kerstel"></aside>
   </div>
 
   <footer class="hints" id="hints">
     <span class="hint" data-hint="palette"><kbd data-mod>K</kbd>Commands</span>
     <span class="hint" data-hint="clear"><kbd data-mod>L</kbd>Clear</span>
+    <span class="hint" data-hint="newTab"><kbd data-mod>T</kbd>New tab</span>
     <span class="hint" data-hint="kerstel"><kbd data-mod>J</kbd>Kerstel</span>
     <span class="hint" data-hint="up"><kbd>↑</kbd>History</span>
-    <span class="hint" data-hint="tab"><kbd>Tab</kbd>Complete</span>
     <span class="hint" data-hint="zoom"><kbd data-mod>=</kbd>Zoom</span>
     <span class="hint hide" data-hint="toggle"><kbd data-mod>/</kbd>Hide</span>
   </footer>
@@ -43,6 +44,8 @@
   <script src="vendor/addon-fit.js"></script>
   <div class="toast" id="toast" hidden></div>
 
+  <script src="tabs.js"></script>
+  <script src="pane.js"></script>
   <script src="app.js"></script>
   <script src="kerstel.js"></script>
 </body>

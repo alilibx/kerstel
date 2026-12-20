@@ -1,9 +1,9 @@
-// Kerstel Terminal UI. xterm.js draws the terminal; the Rust side runs the shell
-// in a real PTY. Shell integration (OSC 133 + OSC 7) tells us where each command
-// starts and ends, so we can add quiet dividers and an exit status per command.
+// Kerstel Terminal window: its tabs, the top bar, shortcuts, the command palette
+// and key hints. Each tab holds one pane (pane.js): a terminal and its shell.
 (() => {
   "use strict";
-  const { invoke, Channel } = window.__TAURI__.core;
+  const { invoke } = window.__TAURI__.core;
+  const appWindow = window.__TAURI__.window.getCurrentWindow();
   const isMac = /Mac/.test(navigator.userAgent);
   if (isMac) document.body.classList.add("mac");
   const $ = (id) => document.getElementById(id);
@@ -14,166 +14,170 @@
   })();
   const savePrefs = () => { try { localStorage.setItem("kerstel-terminal", JSON.stringify(prefs)); } catch {} };
   const FONT_DEFAULT = 13.5;
+  let fontSize = prefs.fontSize || FONT_DEFAULT;
 
-  // ---------- terminal ----------
-  const term = new Terminal({
-    allowProposedApi: true,
-    fontFamily: '"JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
-    fontSize: prefs.fontSize || FONT_DEFAULT,
-    lineHeight: 1.3,
-    cursorBlink: true,
-    cursorStyle: "bar",
-    cursorWidth: 2,
-    scrollback: 10000,
-    macOptionIsMeta: true,
-    allowTransparency: true,
-    theme: {
-      background: "#00000000", foreground: "#ececef", cursor: "#4ade80", cursorAccent: "#202124",
-      selectionBackground: "rgba(74, 222, 128, 0.25)",
-      black: "#2b2c30", red: "#f87171", green: "#4ade80", yellow: "#fbbf24",
-      blue: "#7aa2ff", magenta: "#c084fc", cyan: "#5eead4", white: "#d4d4d8",
-      brightBlack: "#6b6b70", brightRed: "#fca5a5", brightGreen: "#86efac", brightYellow: "#fde68a",
-      brightBlue: "#a5c0ff", brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#ffffff",
-    },
-  });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open($("term"));
-
-  // ---------- where am I ----------
+  // ---------- tabs ----------
   let home = "";
-  let cwd = "";
   const short = (p) => (home && (p === home || p.startsWith(home + "/")) ? "~" + p.slice(home.length) : p);
-  async function setCwd(path) {
-    cwd = path;
-    $("cwd").textContent = short(path);
-    const name = short(path).split("/").filter(Boolean).pop() || "/";
-    try { await window.__TAURI__.window.getCurrentWindow().setTitle(name); } catch {}
-    let branch = null;
-    try { branch = await invoke("git_branch", { cwd: path }); } catch {}
-    $("branch").hidden = !branch;
-    $("branch").textContent = branch || "";
-  }
-
-  // ---------- command blocks (shell integration) ----------
-  const history = [];
+  const tabs = new KTTabs.TabList();
+  const active = () => tabs.active?.pane ?? null;
+  const tabOf = (pane) => tabs.tabs.find((t) => t.pane === pane) ?? null;
+  const tabTitle = (tab) => tab.name || tab.pane.title(short);
   const commandDoneListeners = [];
-  let running = null;   // { marker, cmd, start }
-  let lastDivider = -1; // buffer line of the last divider, to avoid doubles
 
-  term.parser.registerOscHandler(7, (data) => {
-    // file://host/path. Not parsed with URL(): a "#" or "?" in a folder name would cut the path.
-    const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
-    if (!m) return true;
-    let path = m[1];
-    try { path = decodeURIComponent(path); } catch {}
-    setCwd(path);
-    return true;
-  });
-
-  // OSC 6973;cmd;<base64> is sent by our hooks just before a command runs.
-  term.parser.registerOscHandler(6973, (data) => {
-    const [kind, b64] = data.split(";");
-    if (kind !== "cmd") return true;
-    let cmd = "";
-    try { cmd = new TextDecoder().decode(Uint8Array.from(atob(b64 || ""), (c) => c.charCodeAt(0))).trim(); } catch {}
-    // The command line was just echoed, so it sits one row above the cursor.
-    running = { marker: term.registerMarker(-1), cmd, start: performance.now() };
-    if (cmd) { const i = history.indexOf(cmd); if (i >= 0) history.splice(i, 1); history.unshift(cmd); history.length = Math.min(history.length, 50); }
-    return true;
-  });
-
-  term.parser.registerOscHandler(133, (data) => {
-    const [kind, arg] = data.split(";");
-    if (kind === "A") {
-      // A new prompt: draw a hairline above it, but only after a command ran.
-      const line = term.buffer.active.baseY + term.buffer.active.cursorY;
-      if (history.length && line !== lastDivider && line > 0) {
-        lastDivider = line;
-        const marker = term.registerMarker(0);
-        const deco = marker && term.registerDecoration({ marker, width: term.cols, layer: "bottom" });
-        deco?.onRender((el) => { el.classList.add("ks-divider"); el.style.width = "100%"; });
-      }
-    } else if (kind === "D" && running) {
-      showStatus(running, Number(arg ?? 0), performance.now() - running.start);
-      const done = running.cmd;
-      running = null;
-      for (const fn of commandDoneListeners) fn(done);
-    }
-    return true;
-  });
-
-  function fmtDuration(ms) {
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-    const m = Math.floor(ms / 60000);
-    return `${m}m ${Math.round((ms % 60000) / 1000)}s`;
-  }
-  function showStatus({ marker }, code, ms) {
-    if (!marker || marker.isDisposed) return;
-    // Never cover the command itself: drop the duration, then the mark, when the line is long.
-    const used = term.buffer.active.getLine(marker.line)?.translateToString(true).length ?? 0;
-    const room = term.cols - used - 1;
-    const full = 16, short = code === 0 ? 2 : 5;
-    if (room < short) return;
-    const width = room >= full ? full : short;
-    const deco = term.registerDecoration({ marker, anchor: "right", x: 0, width, layer: "top" });
-    deco?.onRender((el) => {
-      if (el.dataset.done) return;
-      el.dataset.done = "1";
-      el.className += " ks-status"; // pinned to the right edge in style.css
-      const ok = code === 0;
-      const mark = `<span class="${ok ? "ok" : "bad"}">${ok ? "✓" : "✕ " + code}</span>`;
-      el.innerHTML = width === full ? `<span>${fmtDuration(ms)}</span>${mark}` : mark;
+  function newPane(cwd) {
+    return new KTPane.Pane({
+      host: $("screen"),
+      cwd,
+      fontSize,
+      onChange: () => renderBar(),
+      onKey: (e) => appShortcut(e),
+      toast,
+      onCommandDone: (pane, cmd, code) => {
+        const tab = tabOf(pane);
+        if (tab) { tabs.mark(tab.id, code === 0); renderBar(); }
+        for (const fn of commandDoneListeners) fn(cmd);
+      },
     });
   }
 
-  // ---------- PTY session ----------
-  let session = null;
-  let exited = false;
-  const pendingWrites = [];
+  /** Opens a tab after the current one, in the current pane's folder. */
+  async function newTab(cwd = active()?.cwd || home || "/") {
+    const pane = newPane(cwd);
+    tabs.add(pane);
+    showActive();
+    flash("newTab");
+    await pane.start();
+  }
 
-  async function spawn() {
-    exited = false;
-    const onEvent = new Channel();
-    onEvent.onmessage = (ev) => {
-      if (ev.kind === "data") term.write(ev.data);
-      else if (ev.kind === "exit") {
-        exited = true;
-        session = null;
-        running = null; // a shell that exits mid-command never sends its end mark
-        pendingWrites.length = 0;
-        term.write(`\r\n\x1b[90m[Process exited${ev.code != null ? " with code " + ev.code : ""}. Press Enter to start a new shell.]\x1b[0m\r\n`);
-      }
-    };
-    const { cols, rows } = term;
-    const id = await invoke("pty_spawn", { cols, rows, cwd: cwd || null, onEvent });
-    if (exited) return; // it exited before we heard back
-    session = id;
-    // A resize while the shell was starting had no session to go to.
-    if (term.cols !== cols || term.rows !== rows) invoke("pty_resize", { id, cols: term.cols, rows: term.rows }).catch(() => {});
-    while (pendingWrites.length) send(pendingWrites.shift());
+  function showActive() {
+    const tab = tabs.active;
+    for (const t of tabs.tabs) if (t !== tab) t.pane.hide();
+    if (!tab) return;
+    tab.pane.show();
+    tab.pane.focus();
+    renderBar();
   }
-  function send(data) {
-    if (session == null) { pendingWrites.push(data); return; }
-    invoke("pty_write", { id: session, data }).catch((e) => {
-      // The program has left megabytes of input unread; the rest is dropped.
-      if (String(e) === "input_full") toast("This program isn't reading its input, so the rest was not sent.", "bad");
-    });
+
+  function activate(tab) {
+    if (!tab) return;
+    tabs.activate(tab.id);
+    showActive();
   }
-  term.onData((data) => {
-    if (exited) {
-      if (data === "\r") { term.reset(); history.length = 0; running = null; lastDivider = -1; spawn(); }
-      return;
+
+  /** Closes a tab (the active one by default). Closing the last tab closes the window. */
+  function closeTab(id = tabs.activeId) {
+    const tab = tabs.remove(id);
+    if (!tab) return;
+    tab.pane.dispose();
+    if (!tabs.length) { appWindow.close().catch(() => {}); return; }
+    showActive();
+  }
+
+  function moveTab(delta) {
+    const tab = tabs.active;
+    if (!tab) return;
+    tabs.move(tab.id, tabs.indexOf(tab.id) + delta);
+    renderBar();
+  }
+
+  // ---------- top bar: where you are, or the tabs once there are two ----------
+  let shownTitle = "";
+  function renderBar() {
+    const tab = tabs.active;
+    const pane = tab?.pane;
+    const multi = tabs.length > 1;
+    $("top").classList.toggle("multi", multi);
+    $("where").hidden = multi;
+    $("tabs").hidden = !multi;
+    if (pane) {
+      $("cwd").textContent = short(pane.cwd);
+      $("branch").hidden = !pane.branch;
+      $("branch").textContent = pane.branch || "";
+      const title = tabTitle(tab);
+      if (title !== shownTitle) { shownTitle = title; appWindow.setTitle(title).catch(() => {}); }
     }
-    send(data);
-  });
-  term.onResize(({ cols, rows }) => {
-    if (session != null) invoke("pty_resize", { id: session, cols, rows }).catch(() => {});
-  });
-  new ResizeObserver(() => { try { fit.fit(); } catch {} }).observe($("term"));
+    if (multi) renderTabs(); else $("tabs").replaceChildren();
+  }
 
-  // ---------- keyboard shortcuts ----------
+  let dragId = null;
+  function renderTabs() {
+    const strip = $("tabs");
+    const els = tabs.tabs.map((tab) => {
+      const on = tab.id === tabs.activeId;
+      const el = document.createElement("div");
+      el.className = "tab" + (on ? " on" : "");
+      el.draggable = true;
+      el.title = short(tab.pane.cwd);
+      el.setAttribute("role", "tab");
+      el.setAttribute("aria-selected", String(on));
+      if (tab.activity) {
+        const dot = document.createElement("span");
+        dot.className = "tdot " + tab.activity;
+        dot.title = tab.activity === "ok" ? "A command finished" : "A command failed";
+        el.append(dot);
+      }
+      const name = document.createElement("span");
+      name.className = "tname";
+      name.textContent = tabTitle(tab);
+      el.append(name);
+      if (on && tab.pane.branch) {
+        const br = document.createElement("span");
+        br.className = "tbranch";
+        br.textContent = tab.pane.branch;
+        el.append(br);
+      }
+      const x = document.createElement("button");
+      x.className = "tclose";
+      x.type = "button";
+      x.title = "Close tab";
+      x.textContent = "×";
+      x.addEventListener("click", (e) => { e.stopPropagation(); closeTab(tab.id); });
+      el.append(x);
+
+      el.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+      el.addEventListener("click", () => activate(tab));
+      el.addEventListener("auxclick", (e) => { if (e.button === 1) closeTab(tab.id); });
+      el.addEventListener("dblclick", (e) => { if (e.target !== x) openRename(tab); });
+      el.addEventListener("dragstart", (e) => {
+        dragId = tab.id;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(tab.id));
+        el.classList.add("dragging");
+      });
+      el.addEventListener("dragend", () => { dragId = null; renderBar(); });
+      el.addEventListener("dragover", (e) => {
+        if (dragId == null) return;
+        e.preventDefault();
+        const after = e.clientX > el.getBoundingClientRect().left + el.offsetWidth / 2;
+        el.classList.toggle("drop-before", !after);
+        el.classList.toggle("drop-after", after);
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("drop-before", "drop-after"));
+      el.addEventListener("drop", (e) => {
+        if (dragId == null) return;
+        e.preventDefault();
+        const after = e.clientX > el.getBoundingClientRect().left + el.offsetWidth / 2;
+        const from = tabs.indexOf(dragId);
+        let to = tabs.indexOf(tab.id) + (after ? 1 : 0);
+        if (from < to) to -= 1;
+        tabs.move(dragId, to);
+        dragId = null;
+        renderBar();
+      });
+      return el;
+    });
+    const add = document.createElement("button");
+    add.className = "tadd";
+    add.type = "button";
+    add.title = `New tab (${CHORDS.newTab})`;
+    add.textContent = "+";
+    add.addEventListener("click", () => newTab());
+    strip.replaceChildren(...els, add);
+    strip.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  // ---------- window actions ----------
   const modLabel = isMac ? "⌘" : "Ctrl⇧";
   document.querySelectorAll("kbd[data-mod]").forEach((k) => (k.textContent = modLabel + k.textContent));
   const hints = $("hints");
@@ -186,87 +190,177 @@
     setTimeout(() => el.classList.remove("down"), 180);
   }
   function zoom(delta) {
-    const size = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, term.options.fontSize + delta));
-    term.options.fontSize = size;
-    prefs.fontSize = size; savePrefs();
-    fit.fit();
+    fontSize = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, fontSize + delta));
+    prefs.fontSize = fontSize; savePrefs();
+    for (const t of tabs.tabs) t.pane.setFontSize(fontSize);
     flash("zoom");
   }
-  function clearScreen() {
-    term.clear();
-    lastDivider = -1;
-    if (!exited) send("\x0c"); // let the shell redraw its prompt; never queue it for the next shell
-    flash("clear");
-  }
+  function clearScreen() { active()?.clear(); flash("clear"); }
   async function copy() {
-    if (!term.hasSelection()) return;
-    try { await invoke("clipboard_write", { text: term.getSelection() }); } catch {}
+    const text = active()?.selection();
+    if (text) { try { await invoke("clipboard_write", { text }); } catch {} }
   }
   async function paste() {
-    try { const text = await invoke("clipboard_read"); if (text) term.paste(text); } catch {}
+    try { const text = await invoke("clipboard_read"); if (text) active()?.paste(text); } catch {}
   }
   function toggleHints() {
     hints.classList.toggle("off");
     prefs.hideHints = hints.classList.contains("off"); savePrefs();
-    fit.fit();
+    active()?.refit();
+    flash("toggle");
   }
 
-  const isMod = (e) => (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey);
-  // Returns true when the key belongs to the app, not the shell.
-  function appShortcut(e) {
-    if (!isMod(e)) return false;
-    const k = e.key.toLowerCase();
-    if (e.type !== "keydown") return ["k", "l", "j", "c", "v", "=", "+", "-", "_", "0", ")", "/", "?"].includes(k);
-    switch (k) {
-      case "k": openPalette(); break;
-      case "j": flash("kerstel"); window.KT.togglePanel?.(); break;
-      case "l": clearScreen(); break;
-      case "c": if (isMac) return false; copy(); break;   // macOS uses the native copy event
-      case "v": if (isMac) return false; paste(); break;  // macOS uses the native paste event
-      case "=": case "+": zoom(1); break;
-      case "-": case "_": zoom(-1); break;
-      case "0": case ")": zoom(0); break;
-      case "/": case "?": toggleHints(); break;
-      default: return false;
+  const ACTIONS = {
+    palette: () => openPalette(),
+    kerstel: () => { flash("kerstel"); window.KT.togglePanel?.(); },
+    clear: clearScreen,
+    copy,
+    paste,
+    zoomIn: () => zoom(1),
+    zoomOut: () => zoom(-1),
+    zoomReset: () => zoom(0),
+    hints: toggleHints,
+    newTab: () => newTab(),
+    close: () => closeTab(),
+    nextTab: () => activate(tabs.step(1)),
+    prevTab: () => activate(tabs.step(-1)),
+    renameTab: () => tabs.active && openRename(tabs.active),
+    moveTabLeft: () => moveTab(-1),
+    moveTabRight: () => moveTab(1),
+  };
+  for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
+
+  // How each action's keys read, for the palette and tooltips.
+  const CHORDS = isMac
+    ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
+        newTab: "⌘T", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[" }
+    : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
+        newTab: "Ctrl⇧T", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp" };
+  const tabChord = (i, last) => (i < 8 ? `${modLabel}${i + 1}` : last ? `${modLabel}9` : "");
+
+  // A shortcut can arrive twice on macOS, as a key and from the app's menu.
+  let lastRun = { action: "", source: "", at: 0 };
+  function run(action, source) {
+    const now = performance.now();
+    if (lastRun.action === action && lastRun.source !== source && now - lastRun.at < 250) return;
+    lastRun = { action, source, at: now };
+    ACTIONS[action]?.();
+  }
+
+  /**
+   * The app action for a key, or null when the key belongs to the shell. On macOS
+   * the modifier is ⌘. On Linux it is Ctrl+Shift, because each plain Ctrl+letter
+   * already does something in the shell. Letters match by the character, so other
+   * layouts work; digits and brackets match by the key's position.
+   */
+  function actionFor(e) {
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const c = e.code;
+    if (k === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey) return e.shiftKey ? "prevTab" : "nextTab";
+    if (!isMac && e.ctrlKey && !e.shiftKey && !e.metaKey && !e.altKey) {
+      if (k === "PageDown") return "nextTab";
+      if (k === "PageUp") return "prevTab";
     }
+    const mod = isMac ? e.metaKey && !e.ctrlKey && !e.altKey : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey;
+    if (!mod) return null;
+    const shifted = isMac && e.shiftKey; // on Linux, Shift is part of the modifier
+    if (!shifted && /^Digit[1-9]$/.test(c)) return "tab" + c.slice(5);
+    if (shifted) {
+      if (c === "BracketRight") return "nextTab";
+      if (c === "BracketLeft") return "prevTab";
+      if (k === "p") return "palette";
+      if (k === "+" || k === "=") return "zoomIn"; // ⌘+ is ⌘⇧= on most layouts
+      if (k === "_" || k === "-") return "zoomOut";
+      return null;
+    }
+    switch (k) {
+      case "k": return "palette";
+      case "p": return isMac ? null : "palette";
+      case "j": return "kerstel";
+      case "l": return "clear";
+      case "c": return isMac ? null : "copy";   // macOS uses the native copy event
+      case "v": return isMac ? null : "paste";  // macOS uses the native paste event
+      case "t": return "newTab";
+      case "w": return "close";
+      case "=": case "+": return "zoomIn";
+      case "-": case "_": return "zoomOut";
+      case "0": case ")": return "zoomReset";
+      case "/": case "?": return "hints";
+    }
+    if (c === "Digit0") return "zoomReset";
+    return null;
+  }
+
+  /** For keys typed in a terminal: true when the key belongs to the app, not the shell. */
+  function appShortcut(e) {
+    const action = actionFor(e);
+    if (!action) {
+      if (e.type === "keydown" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === "ArrowUp") flash("up");
+      }
+      return false;
+    }
+    if (e.type === "keydown") run(action, "key");
     e.preventDefault();
     return true;
   }
-  term.attachCustomKeyEventHandler((e) => {
-    if (appShortcut(e)) return false;
-    if (e.type === "keydown" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (e.key === "ArrowUp") flash("up");
-      if (e.key === "Tab") flash("tab");
-    }
-    return true;
+
+  // Keys typed outside a terminal (the tab strip, the Kerstel panel) still switch
+  // and open tabs. Clearing, copying and pasting stay with the focused field.
+  const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "close", "nextTab", "prevTab",
+    "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9"]);
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest?.(".xterm") || e.target === palIn) return;
+    const action = actionFor(e);
+    if (!action || !ANYWHERE.has(action)) return;
+    e.preventDefault();
+    run(action, "key");
   });
+
+  // macOS: the app's menus send their items here.
+  window.__TAURI__.webviewWindow?.getCurrentWebviewWindow().listen("menu", (e) => run(String(e.payload), "menu")).catch(() => {});
 
   // ---------- command palette ----------
   const pal = $("pal"), palIn = $("palIn"), palList = $("palList");
-  const ACTIONS = [
-    { label: "Kerstel panel", key: "J", run: () => window.KT.togglePanel?.() },
-    { label: "Kerstel: add a secret", key: "", run: () => window.KT.addSecret?.() },
-    { label: "Clear screen", key: "L", run: clearScreen },
-    { label: "Bigger text", key: "+", run: () => zoom(1) },
-    { label: "Smaller text", key: "−", run: () => zoom(-1) },
-    { label: "Reset text size", key: "0", run: () => zoom(0) },
-    { label: "Show or hide key hints", key: "/", run: toggleHints },
+  const PALETTE_ACTIONS = [
+    ["New tab", "newTab"], ["Close tab", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
+    ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
+    ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
+    ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
+    ["Show or hide key hints", "hints"],
   ];
   const COMMON = [
     ["List files", "ls -la"], ["Git status", "git status"], ["Git log", "git log --oneline -20"],
     ["Kerstel: list secrets", "ks ls"], ["Kerstel: check setup", "ks doctor"], ["Kerstel: open vault UI", "ks ui"],
   ];
   let items = [], sel = 0;
+  let renaming = null; // the tab being renamed, while the palette asks for a name
 
   function paletteItems(q) {
+    if (renaming) {
+      return [["Rename tab", [{ label: q.trim() ? `Name it “${q.trim()}”` : "Use the folder name", code: "↵", rename: true }]]];
+    }
     q = q.trim().toLowerCase();
     const match = (s) => !q || s.toLowerCase().includes(q);
     const groups = [];
-    const recent = history.filter(match).slice(0, 6).map((c) => ({ label: c, code: "", insert: c }));
+    const recent = (active()?.history ?? []).filter(match).slice(0, 6).map((c) => ({ label: c, code: "", insert: c }));
     if (recent.length) groups.push(["Recent", recent]);
+    if (tabs.length > 1) {
+      const list = tabs.tabs
+        .map((t, i) => ({ t, i, label: tabTitle(t) }))
+        .filter(({ label, t }) => match(label + " " + t.pane.cwd))
+        .map(({ t, i, label }) => ({
+          label: (t.id === tabs.activeId ? "● " : "") + label,
+          code: tabChord(i, i === tabs.length - 1),
+          run: () => activate(t),
+        }));
+      if (list.length) groups.push(["Tabs", list]);
+    }
     const common = COMMON.filter(([l, c]) => match(l + " " + c)).map(([l, c]) => ({ label: l, code: c, insert: c }));
     if (common.length) groups.push(["Commands", common]);
-    const acts = ACTIONS.filter((a) => match(a.label)).map((a) => ({ label: a.label, code: a.key ? modLabel + a.key : "", run: a.run }));
+    const acts = PALETTE_ACTIONS.filter(([l]) => match(l)).map(([label, action, fn]) => ({
+      label, code: CHORDS[action] || "", run: fn || (() => run(action, "palette")),
+    }));
     if (acts.length) groups.push(["Window", acts]);
     return groups;
   }
@@ -306,24 +400,34 @@
   }
   function openPalette() {
     flash("palette");
+    renaming = null;
+    palIn.placeholder = "Search commands…";
     pal.hidden = false; palIn.value = ""; sel = 0;
     renderPalette(); palIn.focus();
   }
-  function closePalette() { pal.hidden = true; term.focus(); }
+  function openRename(tab) {
+    renaming = tab;
+    palIn.placeholder = "Tab name";
+    pal.hidden = false; palIn.value = tab.name; sel = 0;
+    renderPalette(); palIn.focus(); palIn.select();
+  }
+  function closePalette() { pal.hidden = true; renaming = null; active()?.focus(); }
   function choose(i) {
     const it = items[i];
     const typed = palIn.value.trim();
+    const tab = renaming;
     closePalette();
-    if (!it) { if (typed) term.paste(typed); return; }
+    if (tab) { tabs.rename(tab.id, typed); renderBar(); return; }
+    if (!it) { if (typed) active()?.paste(typed); return; }
     if (it.run) it.run();
-    else term.paste(it.insert); // inserted at the prompt, never run: you press Enter
+    else active()?.paste(it.insert); // inserted at the prompt, never run: you press Enter
   }
   palIn.addEventListener("input", () => { sel = 0; renderPalette(); });
   palIn.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); sel = (sel + 1) % Math.max(1, items.length); markSelected(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); sel = (sel - 1 + items.length) % Math.max(1, items.length); markSelected(); }
     else if (e.key === "Enter") { e.preventDefault(); choose(sel); }
-    else if (e.key === "Escape" || (isMod(e) && e.key.toLowerCase() === "k")) { e.preventDefault(); closePalette(); }
+    else if (e.key === "Escape" || actionFor(e) === "palette") { e.preventDefault(); closePalette(); }
   });
   pal.addEventListener("mousedown", (e) => { if (e.target === pal) closePalette(); });
 
@@ -337,27 +441,22 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (el.hidden = true), 3200);
   }
-  /** Types a command at the prompt and runs it, so the person sees its output and answers its prompts. */
+  /** Types a command at the prompt of the tab in view and runs it, so you see its output and answer its prompts. */
   function runInTerminal(command) {
-    if (exited || session == null) { toast("Start a shell first: press Enter in the terminal."); return false; }
-    if (running) { toast("Finish the running command first."); return false; }
-    send("\x15" + command + "\r"); // Ctrl+U clears anything half-typed
-    term.focus();
+    const why = active() ? active().run(command) : "Open a tab first.";
+    if (why) { toast(why); return false; }
     return true;
   }
   window.KT = {
-    invoke, toast, runInTerminal, prefs, savePrefs, isMod, modLabel,
+    invoke, toast, runInTerminal, prefs, savePrefs, modLabel,
     onCommandDone: (fn) => commandDoneListeners.push(fn),
-    refit: () => { try { fit.fit(); } catch {} },
-    focusTerminal: () => term.focus(),
+    refit: () => active()?.refit(),
+    focusTerminal: () => active()?.focus(),
   };
 
   // ---------- start ----------
   (async () => {
     try { home = await invoke("home_dir"); } catch {}
-    await setCwd(home || "/");
-    fit.fit();
-    await spawn();
-    term.focus();
+    await newTab(home || "/");
   })();
 })();

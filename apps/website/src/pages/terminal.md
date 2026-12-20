@@ -50,6 +50,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 <p class="lede">It runs your own login shell, so your prompt, aliases, <code>vim</code>, <code>ssh</code> and everything else work as they do today. On top, it adds only what helps:</p>
 
 - The current folder and git branch at the top of the window.
+- Tabs: ⌘T (Ctrl+Shift+T on Linux) opens one in the folder you're in, and ⌘1 to ⌘9 switch between them. A dot marks a tab whose command finished while you were elsewhere.
 - A hairline between commands, with each command's duration and a ✓ or ✕ with its exit code.
 - A row of key hints that lights up as you use them. Hide it once you know them.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.

@@ -1,0 +1,280 @@
+// One terminal pane: an xterm.js view, and the user's shell running in a PTY on
+// the Rust side. Shell integration (OSC 133 + OSC 7) tells the pane where each
+// command starts and ends, so it can add quiet dividers and an exit status per
+// command. A window holds one pane per tab; app.js decides which one is shown.
+(() => {
+  "use strict";
+  const { invoke, Channel } = window.__TAURI__.core;
+
+  const THEME = {
+    background: "#00000000", foreground: "#ececef", cursor: "#4ade80", cursorAccent: "#202124",
+    selectionBackground: "rgba(74, 222, 128, 0.25)",
+    black: "#2b2c30", red: "#f87171", green: "#4ade80", yellow: "#fbbf24",
+    blue: "#7aa2ff", magenta: "#c084fc", cyan: "#5eead4", white: "#d4d4d8",
+    brightBlack: "#6b6b70", brightRed: "#fca5a5", brightGreen: "#86efac", brightYellow: "#fde68a",
+    brightBlue: "#a5c0ff", brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#ffffff",
+  };
+
+  function fmtDuration(ms) {
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+    const m = Math.floor(ms / 60000);
+    return `${m}m ${Math.round((ms % 60000) / 1000)}s`;
+  }
+
+  class Pane {
+    /**
+     * @param {object} o
+     * @param {HTMLElement} o.host  where the pane's element goes
+     * @param {string} o.cwd        the folder its shell starts in
+     * @param {number} o.fontSize
+     * @param {(pane: Pane) => void} o.onChange   its folder, branch or title changed
+     * @param {(pane: Pane, cmd: string, code: number, ms: number) => void} o.onCommandDone
+     * @param {(pane: Pane) => void} [o.onFocus]
+     * @param {(e: KeyboardEvent, pane: Pane) => boolean} o.onKey  true when the key belongs to the app
+     * @param {(text: string, kind?: string) => void} o.toast
+     */
+    constructor(o) {
+      this.o = o;
+      this.cwd = o.cwd || "";
+      this.branch = null;
+      this.programTitle = ""; // set by a running program (OSC 0/2), e.g. vim or ssh
+      this.history = [];      // this pane's recent commands, newest first
+      this.running = null;    // { marker, cmd, start }
+      this.lastDivider = -1;  // buffer line of the last divider, to avoid doubles
+      this.session = null;
+      this.exited = false;
+      this.disposed = false;
+      this.pending = [];
+
+      this.el = document.createElement("div");
+      this.el.className = "pane";
+      o.host.append(this.el);
+      const term = (this.term = new Terminal({
+        allowProposedApi: true,
+        fontFamily: '"JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+        fontSize: o.fontSize,
+        lineHeight: 1.3,
+        cursorBlink: true,
+        cursorStyle: "bar",
+        cursorWidth: 2,
+        scrollback: 10000,
+        macOptionIsMeta: true,
+        allowTransparency: true,
+        theme: THEME,
+      }));
+      this.fitAddon = new FitAddon.FitAddon();
+      term.loadAddon(this.fitAddon);
+      term.open(this.el);
+      term.textarea?.addEventListener("focus", () => o.onFocus?.(this));
+      term.attachCustomKeyEventHandler((e) => !o.onKey(e, this));
+      this.listen();
+
+      term.onData((data) => {
+        if (this.exited) {
+          if (data === "\r") this.restart();
+          return;
+        }
+        this.send(data);
+      });
+      term.onResize(({ cols, rows }) => {
+        if (this.session != null) invoke("pty_resize", { id: this.session, cols, rows }).catch(() => {});
+      });
+      // A program's own title (OSC 0/2) names the tab while it runs. Prompts often
+      // set one too; those are ignored, so an idle tab keeps its folder name.
+      term.onTitleChange((title) => {
+        if (!this.running) return;
+        this.programTitle = title;
+        o.onChange(this);
+      });
+      this.resizer = new ResizeObserver(() => this.refit());
+      this.resizer.observe(this.el);
+    }
+
+    // ---------- what the shell tells us ----------
+    listen() {
+      const term = this.term;
+      term.parser.registerOscHandler(7, (data) => {
+        // file://host/path. Not parsed with URL(): a "#" or "?" in a folder name would cut the path.
+        const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
+        if (!m) return true;
+        let path = m[1];
+        try { path = decodeURIComponent(path); } catch {}
+        this.setCwd(path);
+        return true;
+      });
+
+      // OSC 6973;cmd;<base64> is sent by our hooks just before a command runs.
+      term.parser.registerOscHandler(6973, (data) => {
+        const [kind, b64] = data.split(";");
+        if (kind !== "cmd") return true;
+        let cmd = "";
+        try { cmd = new TextDecoder().decode(Uint8Array.from(atob(b64 || ""), (c) => c.charCodeAt(0))).trim(); } catch {}
+        // The command line was just echoed, so it sits one row above the cursor.
+        this.running = { marker: term.registerMarker(-1), cmd, start: performance.now() };
+        if (cmd) {
+          const h = this.history;
+          const i = h.indexOf(cmd);
+          if (i >= 0) h.splice(i, 1);
+          h.unshift(cmd);
+          h.length = Math.min(h.length, 50);
+        }
+        return true;
+      });
+
+      term.parser.registerOscHandler(133, (data) => {
+        const [kind, arg] = data.split(";");
+        if (kind === "A") {
+          // A new prompt: draw a hairline above it, but only after a command ran.
+          const line = term.buffer.active.baseY + term.buffer.active.cursorY;
+          if (this.history.length && line !== this.lastDivider && line > 0) {
+            this.lastDivider = line;
+            const marker = term.registerMarker(0);
+            const deco = marker && term.registerDecoration({ marker, width: term.cols, layer: "bottom" });
+            deco?.onRender((el) => { el.classList.add("ks-divider"); el.style.width = "100%"; });
+          }
+          this.clearProgramTitle();
+        } else if (kind === "D" && this.running) {
+          const ran = this.running;
+          const code = Number(arg ?? 0);
+          const ms = performance.now() - ran.start;
+          this.showStatus(ran, code, ms);
+          this.running = null;
+          this.clearProgramTitle();
+          this.o.onCommandDone(this, ran.cmd, code, ms);
+        }
+        return true;
+      });
+    }
+
+    clearProgramTitle() {
+      if (!this.programTitle) return;
+      this.programTitle = "";
+      this.o.onChange(this);
+    }
+
+    showStatus({ marker }, code, ms) {
+      const term = this.term;
+      if (!marker || marker.isDisposed) return;
+      // Never cover the command itself: drop the duration, then the mark, when the line is long.
+      const used = term.buffer.active.getLine(marker.line)?.translateToString(true).length ?? 0;
+      const room = term.cols - used - 1;
+      const full = 16, short = code === 0 ? 2 : 5;
+      if (room < short) return;
+      const width = room >= full ? full : short;
+      const deco = term.registerDecoration({ marker, anchor: "right", x: 0, width, layer: "top" });
+      deco?.onRender((el) => {
+        if (el.dataset.done) return;
+        el.dataset.done = "1";
+        el.className += " ks-status"; // pinned to the right edge in style.css
+        const ok = code === 0;
+        const mark = `<span class="${ok ? "ok" : "bad"}">${ok ? "✓" : "✕ " + code}</span>`;
+        el.innerHTML = width === full ? `<span>${fmtDuration(ms)}</span>${mark}` : mark;
+      });
+    }
+
+    async setCwd(path) {
+      this.cwd = path;
+      this.o.onChange(this);
+      let branch = null;
+      try { branch = await invoke("git_branch", { cwd: path }); } catch {}
+      if (this.cwd !== path || this.disposed) return; // moved on meanwhile
+      this.branch = branch || null;
+      this.o.onChange(this);
+    }
+
+    // ---------- the shell ----------
+    async start() {
+      this.exited = false;
+      const onEvent = new Channel();
+      onEvent.onmessage = (ev) => {
+        if (this.disposed) return;
+        if (ev.kind === "data") this.term.write(ev.data);
+        else if (ev.kind === "exit") {
+          this.exited = true;
+          this.session = null;
+          this.running = null; // a shell that exits mid-command never sends its end mark
+          this.pending.length = 0;
+          this.clearProgramTitle();
+          this.term.write(`\r\n\x1b[90m[Process exited${ev.code != null ? " with code " + ev.code : ""}. Press Enter to start a new shell.]\x1b[0m\r\n`);
+        }
+      };
+      this.refit();
+      const { cols, rows } = this.term;
+      let id;
+      try {
+        id = await invoke("pty_spawn", { cols, rows, cwd: this.cwd || null, onEvent });
+      } catch (e) {
+        this.exited = true;
+        this.term.write(`\x1b[31mCould not start a shell: ${e}\x1b[0m\r\nPress Enter to try again.\r\n`);
+        return;
+      }
+      if (this.disposed) { invoke("pty_kill", { id }).catch(() => {}); return; }
+      if (this.exited) return; // it exited before we heard back
+      this.session = id;
+      // A resize while the shell was starting had no session to go to.
+      if (this.term.cols !== cols || this.term.rows !== rows) {
+        invoke("pty_resize", { id, cols: this.term.cols, rows: this.term.rows }).catch(() => {});
+      }
+      while (this.pending.length) this.send(this.pending.shift());
+    }
+
+    restart() {
+      this.term.reset();
+      this.history.length = 0;
+      this.running = null;
+      this.lastDivider = -1;
+      this.start();
+    }
+
+    send(data) {
+      if (this.session == null) { this.pending.push(data); return; }
+      invoke("pty_write", { id: this.session, data }).catch((e) => {
+        // The program has left megabytes of input unread; the rest is dropped.
+        if (String(e) === "input_full") this.o.toast("This program isn't reading its input, so the rest was not sent.", "bad");
+      });
+    }
+
+    /** Types a command at the prompt and runs it. Returns why it couldn't, or null. */
+    run(command) {
+      if (this.exited || this.session == null) return "Start a shell first: press Enter in the terminal.";
+      if (this.running) return "Finish the running command first.";
+      this.send("\x15" + command + "\r"); // Ctrl+U clears anything half-typed
+      this.focus();
+      return null;
+    }
+
+    // ---------- view ----------
+    /** The tab title: a running program's own title, or the folder's name. */
+    title(short) {
+      if (this.programTitle) return this.programTitle;
+      return short(this.cwd).split("/").filter(Boolean).pop() || "/";
+    }
+    get visible() { return !this.el.hidden && this.el.isConnected && this.el.clientWidth > 0; }
+    show() { this.el.hidden = false; this.refit(); }
+    hide() { this.el.hidden = true; }
+    refit() { if (this.visible) { try { this.fitAddon.fit(); } catch {} } }
+    focus() { this.term.focus(); }
+    paste(text) { this.term.paste(text); }
+    setFontSize(size) { this.term.options.fontSize = size; this.refit(); }
+    clear() {
+      this.term.clear();
+      this.lastDivider = -1;
+      if (!this.exited) this.send("\x0c"); // let the shell redraw its prompt; never queue it for the next shell
+    }
+    selection() { return this.term.hasSelection() ? this.term.getSelection() : ""; }
+
+    /** Ends the shell and removes the pane. */
+    dispose() {
+      if (this.disposed) return;
+      this.disposed = true;
+      if (this.session != null) invoke("pty_kill", { id: this.session }).catch(() => {});
+      this.session = null;
+      this.resizer.disconnect();
+      this.term.dispose();
+      this.el.remove();
+    }
+  }
+
+  window.KTPane = { Pane };
+})();
