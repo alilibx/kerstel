@@ -34,6 +34,8 @@ import {
   type SyncReport,
 } from "../sync/engine";
 import { leaveSyncNotice, syncLockPath, tryLockSync, waitForSyncLock } from "../sync/background";
+import { SYNC_FORMAT, sealDirectory } from "../sync/format2";
+import { addedDevice, firstAccessList, freshState, joinedAccessList, leavingList, refreshAccessList, refreshTrust } from "../sync/engine2";
 import { PIN_NEEDS_HTTPS, SyncHttpError, pairingClient, syncClient, type Fetch, type SyncClient } from "../sync/http";
 import { encodeJoinValue, parseJoinInput } from "../sync/join-value";
 import { copyToClipboard } from "../clipboard";
@@ -373,7 +375,15 @@ export async function enableSync(
       fail(`Sync is already on for this vault. Run ${cliName()} sync status to see where.`);
       return 1;
     }
-    if (environmentsBlockSync(ctx.vault)) return 1;
+    const vaultId = newId();
+    const deviceId = newId();
+    const keys = generateDeviceKeys();
+    const syncKey = generateSyncKey();
+    client = syncClient({ servers, vaultId, deviceId, sign: keys.sign, fetch: deps.fetch, now: deps.now, pin });
+    // Plan decision 3: a server that speaks format 2 gets a format-2 vault,
+    // which syncs environments. An older one gets format 1, as before.
+    const v2 = ((await client.health()).formats ?? [1]).includes(SYNC_FORMAT);
+    if (!v2 && environmentsBlockSync(ctx.vault)) return 1;
     const secrets = ctx.vault.listSecrets();
     const scopes = new Set(secrets.map((s) => s.scope));
     const device = thisDevice(deps);
@@ -401,14 +411,19 @@ export async function enableSync(
       return 0;
     }
 
-    const vaultId = newId();
-    const deviceId = newId();
-    const keys = generateDeviceKeys();
-    const syncKey = generateSyncKey();
-    client = syncClient({ servers, vaultId, deviceId, sign: keys.sign, fetch: deps.fetch, now: deps.now, pin });
+    const me = { id: deviceId, signPub: publicKeyOf(keys.sign), encPub: publicKeyOf(keys.enc) };
+    const accessList = v2 ? firstAccessList(vaultId, me, keys.sign) : null;
+    const environments = ctx.vault.listEnvironments();
     await client.createVault(
       {
         vaultId,
+        ...(accessList
+          ? {
+              format: SYNC_FORMAT,
+              accessList,
+              directory: sealDirectory(syncKey, vaultId, 1, { v: 1, environments }),
+            }
+          : {}),
         device: {
           id: deviceId,
           signPub: publicKeyOf(keys.sign),
@@ -424,16 +439,27 @@ export async function enableSync(
       o.token ?? (process.env.KERSTEL_SYNC_ENROLL_TOKEN || null),
     );
 
-    const config: SyncConfig = { servers, pin, vaultId, deviceId, epoch: 1, syncKey, keys, head: 0, v2: null };
+    const config: SyncConfig = {
+      servers,
+      pin,
+      vaultId,
+      deviceId,
+      epoch: 1,
+      syncKey,
+      keys,
+      head: 0,
+      v2: accessList ? freshState(accessList, { rev: 1, environments }) : null,
+    };
     // Checked again where sync turns on: an environment added in another
     // terminal while this waited would otherwise sync without its values.
     ctx.vault.transaction(() => {
-      refuseEnvironments(ctx.vault);
+      if (!accessList) refuseEnvironments(ctx.vault);
       writeSync(ctx.vault, ctx.dataKey, config);
     });
     ctx.vault.sync.trackAll();
-    const report = emptyReport();
-    await push({ vault: ctx.vault, dataKey: ctx.dataKey, config, client }, report);
+    const sync: SyncContext = { vault: ctx.vault, dataKey: ctx.dataKey, config, client };
+    const report = accessList ? await syncOnce(sync) : emptyReport();
+    if (!accessList) await push(sync, report);
     recordResult(ctx.vault, null, client.address());
     ok(`Synced ${plural(report.pushed.length, "secret")}. Add another device with: ${cliName()} sync add-device`);
     schedule(ctx.vault, deps);
@@ -727,6 +753,16 @@ async function finish(
   if (report.applied.length > 0) ok(`Pulled ${plural(report.applied.length, "change")} from your other devices.`);
   if (report.pushed.length > 0) ok(`Pushed ${plural(report.pushed.length, "change")}.`);
   for (const dir of report.backups) info(`Values a pull replaced are in the encrypted backup at ${dir}`);
+  if (report.refused.length > 0) {
+    // Spec §7.2: never applied, and never a reason to stop syncing the rest.
+    console.log(
+      yellow(
+        `!  ${plural(report.refused.length, "record was", "records were")} not applied, because ${report.refused.length === 1 ? "it fails" : "they fail"} a check. ` +
+          "Another device, or the server, may be misbehaving:",
+      ),
+    );
+    for (const line of report.refused) console.log(`  ${line}`);
+  }
 
   if (report.conflicts.length > 0) {
     const settled = await settleConflicts(sync, report, options);
@@ -972,7 +1008,11 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     }
     try {
       if (deleteVault) await sync.client.deleteVault();
-      else await sync.client.removeSelf();
+      else if (sync.config.v2) {
+        // Format 2: this device signs the access list without itself (plan decision 12).
+        await refreshAccessList(sync);
+        await sync.client.removeSelf(leavingList(sync));
+      } else await sync.client.removeSelf();
     } catch (error) {
       if (isUnknownDevice(error)) {
         // Already out of the vault: there is nothing to leave on the server.
@@ -1098,8 +1138,12 @@ async function addDevice(args: string[], deps: SyncDeps, open: () => Promise<Cli
         return 0;
       }
 
+      // Format 2: the access list and keys this device trusts now, so the
+      // version that adds the new device follows the latest one.
+      if (sync.config.v2) await refreshTrust(sync);
       const { vaultId, epoch, syncKey } = sync.config;
       const sealedKey = sealSyncKey(syncKey, answer.encPub, { vaultId, deviceId: answer.deviceId, epoch });
+      const v2 = sync.config.v2 ? addedDevice(sync, { id: answer.deviceId, signPub: answer.signPub, encPub: answer.encPub }) : null;
       // Past this point a failure may not mean the device was refused: the
       // server may have added it and lost the answer. The slot then holds the
       // confirmation the new device is waiting for, so it stays unless the
@@ -1120,7 +1164,8 @@ async function addDevice(args: string[], deps: SyncDeps, open: () => Promise<Cli
         epoch,
         sealedKey,
         pairingId,
-        confirmation: pairingConfirmation(secret, { vaultId, deviceId: answer.deviceId, epoch, sealedKey }),
+        ...(v2 ? { accessList: v2.accessList, sliceKeys: v2.sliceKeys } : {}),
+        confirmation: pairingConfirmation(secret, { vaultId, deviceId: answer.deviceId, epoch, sealedKey, accessListHash: v2?.hash }),
       });
       added = true;
       recordDevice(ctx.vault);
@@ -1221,7 +1266,6 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       fail(`Sync is already on for this vault. To join another one, run ${cliName()} sync off first.`);
       return 1;
     }
-    if (environmentsBlockSync(ctx.vault)) return 1;
     const keys = generateDeviceKeys();
     const deviceId = newId();
     const me = thisDevice(deps);
@@ -1282,26 +1326,50 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     // The address that answered, alone: the rest of this process goes there, as a client's would.
     const client = syncClient({ servers: [server], vaultId: accepted.vaultId, deviceId, sign: keys.sign, fetch: deps.fetch, now: deps.now, pin });
     let sealed;
+    let joined: Awaited<ReturnType<typeof joinedAccessList>> = null;
+    // The other device made this HMAC with the pairing's secret over the key it
+    // sealed. A key the server sealed itself, or a vault it swapped in, fails here.
+    const confirms = (sealedKey: string, epoch: number, accessListHash?: string) =>
+      same(
+        Buffer.from(pairingConfirmation(secret, { vaultId: accepted.vaultId, deviceId, epoch, sealedKey, accessListHash })),
+        Buffer.from(String(accepted.confirmation ?? "")),
+      );
+    let confirmed: boolean;
     try {
-      sealed = await client.keys();
+      sealed = await client.keysV2();
+      if (sealed.sealedKey === null) confirmed = false;
+      else if (sealed.slices === undefined) confirmed = confirms(sealed.sealedKey, sealed.epoch);
+      else {
+        // Format 2: the confirmation also covers the access list that adds this
+        // device (plan decision 13), and every later version must follow it.
+        const sealedKey = sealed.sealedKey;
+        joined = await joinedAccessList(client, accepted.vaultId, deviceId, (hash) => confirms(sealedKey, sealed!.epoch, hash), {
+          signPub: publicKeyOf(keys.sign),
+          encPub: publicKeyOf(keys.enc),
+        });
+        confirmed = joined !== null;
+      }
     } catch (error) {
       fail(`Could not join: ${explainBeforeSync(error, server, JOIN_PIN_DOES_NOT_MATCH)}`);
       return 1;
     }
-    // The other device made this HMAC with the pairing's secret over the key it
-    // sealed. A key the server sealed itself, or a vault it swapped in, fails here.
-    const expected = pairingConfirmation(secret, {
-      vaultId: accepted.vaultId,
-      deviceId,
-      epoch: sealed.epoch,
-      sealedKey: sealed.sealedKey,
-    });
-    if (!same(Buffer.from(expected), Buffer.from(String(accepted.confirmation ?? "")))) {
+    if (!confirmed) {
       fail(
         "The key the server sent is not the one the other device confirmed, so this device did not join and nothing " +
           `was saved. On the other device, remove this one (${cliName()} sync remove-device "${me.name}"), then pair again. ` +
           "If it happens again, do not trust this server.",
       );
+      return 1;
+    }
+    // Only now is the vault's format known. A format-1 vault can't carry this
+    // vault's environments: leave it again, so the other device lists nobody.
+    if (!joined && ctx.vault.listEnvironments().length > 0) {
+      try {
+        await client.removeSelf();
+      } catch {
+        // Listed until the other device removes it; the message below says how.
+      }
+      environmentsBlockSync(ctx.vault, "vault");
       return 1;
     }
     const config: SyncConfig = {
@@ -1311,15 +1379,16 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       vaultId: accepted.vaultId,
       deviceId,
       epoch: sealed.epoch,
-      syncKey: openSyncKey(sealed.sealedKey, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
+      syncKey: openSyncKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
       keys,
       head: 0,
-      v2: null,
+      // The directory base is empty: this device's environments and the vault's are merged, none removed.
+      v2: joined ? { slices: [], accessList: joined.accessList, directory: { rev: 0, environments: [] }, signers: joined.signers } : null,
     };
     // One transaction: the settings, every secret here marked to merge, and a
     // full pull owed. An interrupted join finishes on the next sync.
     ctx.vault.transaction(() => {
-      refuseEnvironments(ctx.vault);
+      if (!joined) refuseEnvironments(ctx.vault, "vault");
       writeSync(ctx.vault, ctx.dataKey, config);
       ctx.vault.sync.trackAll();
       setFullPull(ctx.vault, true);
@@ -1420,22 +1489,26 @@ async function removeDevice(args: string[], deps: SyncDeps, open: () => Promise<
  * spec §11): sync payloads have no environment, so a per-environment value
  * would arrive elsewhere as the key's only value. Refused, and says so.
  */
-function environmentsBlockSync(vault: Vault): boolean {
+function environmentsBlockSync(vault: Vault, why: "server" | "vault" = "server"): boolean {
   const environments = vault.listEnvironments();
   if (environments.length === 0) return false;
-  fail(environmentsBlockMessage(environments));
+  fail(environmentsBlockMessage(environments, why));
   return true;
 }
 
-function environmentsBlockMessage(environments: string[]): string {
+function environmentsBlockMessage(environments: string[], why: "server" | "vault" = "server"): string {
+  const reason =
+    why === "server"
+      ? "the server runs a kerstel-server too old to sync them. Update the server first"
+      : `the synced vault uses the older sync format, which can't carry them. On a device that already syncs it, run ${cliName()} sync upgrade, then join again`;
   return (
-    `This vault has environments (${environments.join(", ")}), and environments don't sync yet. They will in a later release. ` +
-    `To sync now, give each key one value again with ${cliName()} set <scope>/<KEY> --shared, then remove the environments with ${cliName()} env rm.`
+    `This vault has environments (${environments.join(", ")}), and ${reason}. ` +
+    `Or, to sync now without them, give each key one value again with ${cliName()} set <scope>/<KEY> --shared, then remove the environments with ${cliName()} env rm.`
   );
 }
 
 /** `environmentsBlockSync` inside the transaction that turns sync on: throws, so nothing is written. */
-function refuseEnvironments(vault: Vault): void {
+function refuseEnvironments(vault: Vault, why: "server" | "vault" = "server"): void {
   const environments = vault.listEnvironments();
-  if (environments.length > 0) throw new Error(environmentsBlockMessage(environments));
+  if (environments.length > 0) throw new Error(environmentsBlockMessage(environments, why));
 }

@@ -10,6 +10,7 @@ import {
   type SignedAccessList,
   type TrustedAccessList,
 } from "../../../server/src/access-list";
+import type { KeyObject } from "node:crypto";
 import type { RecordOut, SliceInput } from "../../../server/src/protocol";
 import { backupTimestamp, createBackup, type BackupVaultValue } from "../init/backup";
 import { cliName } from "../ui/cli-name";
@@ -491,17 +492,19 @@ export async function push2(ctx: SyncContext, report: SyncReport): Promise<void>
 
 // ---- One sync, and settling -------------------------------------------------------------------
 
+/** The latest access list and keys, saved; a full pull owed when another device rotated. */
+export async function refreshTrust(ctx: SyncContext): Promise<void> {
+  await refreshAccessList(ctx);
+  const rotated = await refreshKeys(ctx);
+  ctx.vault.transaction(() => {
+    writeSync(ctx.vault, ctx.dataKey, ctx.config);
+    if (rotated) setFullPull(ctx.vault, true);
+  });
+}
+
 /** The access list, the keys, a pull, the environment list, then a push. */
 export async function syncOnce2(ctx: SyncContext, report: SyncReport): Promise<void> {
-  await refreshAccessList(ctx);
-  if (await refreshKeys(ctx)) {
-    ctx.vault.transaction(() => {
-      writeSync(ctx.vault, ctx.dataKey, ctx.config);
-      setFullPull(ctx.vault, true);
-    });
-  } else {
-    persist(ctx);
-  }
+  await refreshTrust(ctx);
   await pull2(ctx, report);
   await syncDirectory(ctx);
   await push2(ctx, report);
@@ -684,4 +687,78 @@ export function leavingList(ctx: SyncContext): SignedAccessList {
     devices: current.list.devices.filter((d) => d.id !== ctx.config.deviceId),
   };
   return signAccessList(next, ctx.config.deviceId, ctx.config.keys.sign);
+}
+
+// ---- Devices ------------------------------------------------------------------------------------
+
+/** A new format-2 vault's first access list: this device, the only owner (plan decision 12). */
+export function firstAccessList(vaultId: string, device: { id: string; signPub: string; encPub: string }, sign: KeyObject): SignedAccessList {
+  const list: AccessList = { v: 1, version: 1, prev: null, vaultId, devices: [{ ...device, role: "owner" }] };
+  return signAccessList(list, device.id, sign);
+}
+
+/** Format-2 settings for a vault this device just created or upgraded. */
+export function freshState(accessList: SignedAccessList, directory: { rev: number; environments: string[] }): Format2State {
+  const v2: Format2State = { slices: [], accessList, directory, signers: {} };
+  rememberSigners(v2, parseAccessList(accessList.body));
+  return v2;
+}
+
+/**
+ * Adding a device (plan decision 14): the next access list version with it
+ * as an owner, and every slice key this device holds sealed to it.
+ */
+export function addedDevice(
+  ctx: SyncContext,
+  device: { id: string; signPub: string; encPub: string },
+): { accessList: SignedAccessList; hash: string; sliceKeys: Record<string, string> } {
+  const v2 = state(ctx);
+  const current = trustedList(ctx);
+  const list: AccessList = {
+    v: 1,
+    version: current.list.version + 1,
+    prev: current.hash,
+    vaultId: ctx.config.vaultId,
+    devices: [...current.list.devices, { ...device, role: "owner" }],
+  };
+  const accessList = signAccessList(list, ctx.config.deviceId, ctx.config.keys.sign);
+  const sliceKeys = Object.fromEntries(
+    v2.slices.map((s) => [
+      s.id,
+      sealSliceKey(s.key, device.encPub, { vaultId: ctx.config.vaultId, deviceId: device.id, sliceId: s.id, epoch: s.epoch }),
+    ]),
+  );
+  return { accessList, hash: accessListHash(accessList.body), sliceKeys };
+}
+
+/**
+ * The new device's half (spec §7.1): the access list versions the server
+ * holds, starting from the one the pairing's confirmation vouches for (it
+ * must list this device with the keys it made), then every later version
+ * checked in order. Null when no version matches the confirmation: the
+ * server swapped the list, and the device must not join.
+ */
+export async function joinedAccessList(
+  client: SyncContext["client"],
+  vaultId: string,
+  deviceId: string,
+  confirms: (hash: string) => boolean,
+  keys: { signPub: string; encPub: string },
+): Promise<{ accessList: SignedAccessList; signers: Record<string, string> } | null> {
+  const { versions } = await client.accessLists(0);
+  const start = versions.findIndex((v) => confirms(accessListHash(v.body)));
+  if (start === -1) return null;
+  const first = versions[start]!;
+  const list = parseAccessList(first.body);
+  const me = entryOf(list, deviceId);
+  if (list.vaultId !== vaultId || !me || me.signPub !== keys.signPub || me.encPub !== keys.encPub) return null;
+  const v2: Format2State = { slices: [], accessList: first, directory: { rev: 0, environments: [] }, signers: {} };
+  rememberSigners(v2, list);
+  let trusted: TrustedAccessList = { list, hash: accessListHash(first.body) };
+  for (const version of versions.slice(start + 1)) {
+    trusted = checkAccessListChain(trusted, [version], vaultId)!;
+    v2.accessList = version;
+    rememberSigners(v2, trusted.list);
+  }
+  return { accessList: v2.accessList, signers: v2.signers };
 }

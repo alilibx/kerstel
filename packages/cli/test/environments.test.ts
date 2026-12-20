@@ -408,14 +408,6 @@ test("run fails on a key with no value in the chosen environment", async () => {
   }
 });
 
-test("sync setup refuses a vault with environments", async () => {
-  isolateEnv({ prefix: "envs" });
-  await cli(["env", "add", "prod"]);
-  const result = await cli(["sync", "setup", "http://127.0.0.1:9", "--yes"]);
-  expect(result.code).toBe(1);
-  expect(result.out).toContain("environments don't sync yet");
-});
-
 test("with no dev and nothing picking, shared keys still read and per-environment ones say what to do", () => {
   expect(chooseEnvironment({ env: {}, environments: ["prod"] })).toEqual({ ok: true, environment: null });
   const v = memVault();

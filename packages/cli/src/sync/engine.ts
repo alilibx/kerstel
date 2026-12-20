@@ -15,7 +15,7 @@ import {
   type Payload,
 } from "./crypto";
 import { SyncHttpError, type SyncClient } from "./http";
-import { conflictValue2, rotate2, settle2, syncOnce2 } from "./engine2";
+import { conflictValue2, pull2, push2, rotate2, settle2, syncOnce2 } from "./engine2";
 import { needsFullPull, saveHead, setFullPull, writeSync, type SyncConfig } from "./state";
 
 /**
@@ -197,6 +197,7 @@ async function adoptEpoch(ctx: SyncContext, epoch: number): Promise<void> {
 }
 
 export async function pull(ctx: SyncContext, report: SyncReport, full = false): Promise<void> {
+  if (ctx.config.v2) return pull2(ctx, report, full);
   // A key change that a crash interrupted before its full pull finished.
   if (!full && needsFullPull(ctx.vault)) full = true;
   const ids = idMap(ctx);
@@ -256,6 +257,7 @@ export async function pull(ctx: SyncContext, report: SyncReport, full = false): 
 }
 
 export async function push(ctx: SyncContext, report: SyncReport): Promise<void> {
+  if (ctx.config.v2) return push2(ctx, report);
   const ids = idMap(ctx);
   const pending = ctx.vault.sync.rows().filter((r) => r.dirty && !r.conflict);
   for (let i = 0; i < pending.length; i += PUSH_BATCH) {
