@@ -183,17 +183,14 @@ function storeValue(
       );
       return 1;
     }
-    // The values being replaced go to the encrypted backup, as with init and move.
-    const old = current.environments.map((environment) => ({
-      scope: ref.scope,
-      key: ref.key,
-      environment,
-      value: vault.getSecret(ref, environment)!,
-    }));
-    const backup = old.length > 0 ? createBackup({ scope: ref.scope, dataKey: ctx.dataKey, files: [], vault: old }) : null;
-    vault.makeShared(ref, value);
+    // The values being replaced go to the encrypted backup, as with init and
+    // move. They are read inside the write, so one set meanwhile is not missed.
+    const saved: { dir?: string } = {};
+    vault.makeShared(ref, value, (old) => {
+      saved.dir = createBackup({ scope: ref.scope, dataKey: ctx.dataKey, files: [], vault: old }).dir;
+    });
     ok(`Stored ${bold(reference)} for every environment`);
-    if (backup) info(`The per-environment values it replaced are in the encrypted backup at ${backup.dir}.`);
+    if (saved.dir) info(`The per-environment values it replaced are in the encrypted backup at ${saved.dir}.`);
     return 0;
   }
 
