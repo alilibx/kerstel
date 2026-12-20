@@ -45,17 +45,16 @@ export function rotationCheck(vault: Vault): (row: AuditRow) => boolean {
     const id = `${scope}\0${key}\0${environment ?? ""}`;
     if (seen.has(id)) return seen.get(id)!;
     let found: { updatedAt: number; secret: boolean } | null = null;
-    const stored = vault.describeSecret({ scope, key });
-    if (stored) {
-      try {
-        // The value the reveal showed: the shared one, or the one in the
-        // environment it was revealed in.
-        const value = vault.lookupSecret({ scope, key }, environment);
-        found = { updatedAt: stored.updatedAt, secret: value.found && judge(key, value.value) === "secret" };
-      } catch {
-        // A record that will not decrypt must not take the whole audit view down.
-        found = { updatedAt: stored.updatedAt, secret: false };
-      }
+    try {
+      // The value the reveal showed: the shared one, or the one in the
+      // environment it was revealed in. A write to another environment's
+      // value leaves this one as it was, so only this one's time counts.
+      const value = vault.lookupSecret({ scope, key }, environment);
+      if (value.found) found = { updatedAt: value.updatedAt, secret: judge(key, value.value) === "secret" };
+    } catch {
+      // A record that will not decrypt must not take the whole audit view down.
+      const stored = vault.describeSecret({ scope, key });
+      found = stored ? { updatedAt: stored.updatedAt, secret: false } : null;
     }
     seen.set(id, found);
     return found;

@@ -44,7 +44,6 @@ import {
   loadSync,
   normaliseServerUrl,
   recordResult,
-  saveSync,
   setFullPull,
   shownAddress,
   SYNC_META,
@@ -426,7 +425,12 @@ export async function enableSync(
     );
 
     const config: SyncConfig = { servers, pin, vaultId, deviceId, epoch: 1, syncKey, keys, head: 0 };
-    saveSync(ctx.vault, ctx.dataKey, config);
+    // Checked again where sync turns on: an environment added in another
+    // terminal while this waited would otherwise sync without its values.
+    ctx.vault.transaction(() => {
+      refuseEnvironments(ctx.vault);
+      writeSync(ctx.vault, ctx.dataKey, config);
+    });
     ctx.vault.sync.trackAll();
     const report = emptyReport();
     await push({ vault: ctx.vault, dataKey: ctx.dataKey, config, client }, report);
@@ -1314,6 +1318,7 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     // One transaction: the settings, every secret here marked to merge, and a
     // full pull owed. An interrupted join finishes on the next sync.
     ctx.vault.transaction(() => {
+      refuseEnvironments(ctx.vault);
       writeSync(ctx.vault, ctx.dataKey, config);
       ctx.vault.sync.trackAll();
       setFullPull(ctx.vault, true);
@@ -1417,9 +1422,19 @@ async function removeDevice(args: string[], deps: SyncDeps, open: () => Promise<
 function environmentsBlockSync(vault: Vault): boolean {
   const environments = vault.listEnvironments();
   if (environments.length === 0) return false;
-  fail(
-    `This vault has environments (${environments.join(", ")}), and environments don't sync yet. They will in a later release. ` +
-      `To sync now, give each key one value again with ${cliName()} set <scope>/<KEY> --shared, then remove the environments with ${cliName()} env rm.`,
-  );
+  fail(environmentsBlockMessage(environments));
   return true;
+}
+
+function environmentsBlockMessage(environments: string[]): string {
+  return (
+    `This vault has environments (${environments.join(", ")}), and environments don't sync yet. They will in a later release. ` +
+    `To sync now, give each key one value again with ${cliName()} set <scope>/<KEY> --shared, then remove the environments with ${cliName()} env rm.`
+  );
+}
+
+/** `environmentsBlockSync` inside the transaction that turns sync on: throws, so nothing is written. */
+function refuseEnvironments(vault: Vault): void {
+  const environments = vault.listEnvironments();
+  if (environments.length > 0) throw new Error(environmentsBlockMessage(environments));
 }

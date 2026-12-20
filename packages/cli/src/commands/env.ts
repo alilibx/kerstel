@@ -1,10 +1,11 @@
 import { openContext } from "../context";
 import { currentDir } from "../current-dir";
 import { DEFAULT_ENVIRONMENT, describeSource, environmentFor, environmentNameProblem } from "../environment";
-import { createBackup, type BackupVaultValue } from "../init/backup";
+import { createBackup } from "../init/backup";
 import { bold, dim, fail, info, ok } from "../output";
 import { cliName } from "../ui/cli-name";
 import { canonicalRoot } from "../vault/projects";
+import { EnvironmentNotEmptyError } from "../vault/store";
 
 /**
  * `ks env`: the vault's environments, and which one this folder uses.
@@ -134,27 +135,30 @@ async function removeEnvironment(args: string[]): Promise<number> {
       fail(`There is no ${name} environment.`);
       return 1;
     }
-    const holding = ctx.vault.listSecrets().filter((s) => s.environments?.includes(name));
-    if (holding.length > 0 && !force) {
+    const refuse = (holding: string[]): number => {
       fail(
         `${plural(holding.length, "key")} ${holding.length === 1 ? "has a value" : "have values"} in ${name}: ` +
-          `${holding.map((s) => `${s.scope}/${s.key}`).join(", ")}. ` +
+          `${holding.join(", ")}. ` +
           `Re-run with --force to remove ${name} and ${holding.length === 1 ? "that value" : "those values"}. ` +
           "They're kept in an encrypted backup.",
       );
       return 1;
-    }
+    };
+    // The check and the backup both happen inside the removal's own write,
+    // so a value set in another terminal meanwhile is never lost unsaved.
     let backupDir: string | null = null;
-    if (holding.length > 0) {
-      const values: BackupVaultValue[] = holding.map((s) => ({
-        scope: s.scope,
-        key: s.key,
-        environment: name,
-        value: ctx.vault.getSecret(s, name)!,
-      }));
-      backupDir = createBackup({ scope: `environment-${name}`, dataKey: ctx.dataKey, files: [], vault: values }).dir;
+    let removed: string[];
+    try {
+      removed = ctx.vault.removeEnvironment(name, {
+        onlyIfEmpty: !force,
+        keep: (values) => {
+          backupDir = createBackup({ scope: `environment-${name}`, dataKey: ctx.dataKey, files: [], vault: values }).dir;
+        },
+      });
+    } catch (error) {
+      if (error instanceof EnvironmentNotEmptyError) return refuse(error.holding);
+      throw error;
     }
-    const removed = ctx.vault.removeEnvironment(name);
     ok(`Removed ${bold(name)}${removed.length > 0 ? ` and ${plural(removed.length, "value")} in it` : ""}`);
     if (backupDir) info(`The values are in the encrypted backup at ${backupDir}.`);
     const orphans = ctx.vault.listSecrets().filter((s) => s.environments !== null && s.environments.length === 0);

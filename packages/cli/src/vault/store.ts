@@ -22,9 +22,24 @@ export interface SecretSummary {
 
 /** What a lookup in one environment found. Spec §4.2: a per-environment key never falls back. */
 export type Lookup =
-  | { found: true; value: string; /** SHARED or the environment read. */ environment: string }
+  | { found: true; value: string; /** SHARED or the environment read. */ environment: string; /** When this value was last written. */ updatedAt: number }
   | { found: false; reason: "missing" }
   | { found: false; reason: "no-value-here"; environment: string | null; environments: string[] };
+
+/** One value in one environment, as `makeShared` and `removeEnvironment` hand it to `keep`. */
+export interface EnvironmentValue {
+  scope: string;
+  key: string;
+  environment: string;
+  value: string;
+}
+
+/** `removeEnvironment` with `onlyIfEmpty` found values in the environment. */
+export class EnvironmentNotEmptyError extends Error {
+  constructor(readonly holding: string[]) {
+    super(`The environment holds values: ${holding.join(", ")}.`);
+  }
+}
 
 /** A write that would give a key both a shared value and per-environment values. */
 export class KeyModeError extends Error {
@@ -170,15 +185,25 @@ export interface Vault {
   removeSecret(ref: SecretRef, environment?: string): boolean;
   /** Copies a key's shared value into each of `environments` and removes the shared value, in one transaction. */
   makePerEnvironment(ref: SecretRef, environments: string[]): void;
-  /** Replaces every per-environment value of a key with one shared value, in one transaction. */
-  makeShared(ref: SecretRef, value: string): void;
+  /**
+   * Replaces every per-environment value of a key with one shared value, in
+   * one transaction. `keep` gets the values being replaced, read inside that
+   * transaction, before they go: a backup written there misses no write.
+   */
+  makeShared(ref: SecretRef, value: string, keep?: (replaced: EnvironmentValue[]) => void): void;
   /** Replaces every value of a key, shared or not, with these per-environment values, in one transaction. */
   setPerEnvironment(ref: SecretRef, values: Record<string, string>): void;
   /** Sorted. */
   listEnvironments(): string[];
   addEnvironment(name: string): void;
-  /** Removes an environment and every value in it. The values removed, as `scope/KEY`. */
-  removeEnvironment(name: string): string[];
+  /**
+   * Removes an environment and every value in it. The values removed, as
+   * `scope/KEY`. `keep` gets them first, inside the transaction. With
+   * `onlyIfEmpty`, an environment that holds any value is left alone and
+   * EnvironmentNotEmptyError names the keys, so a value added after the
+   * caller's own check is never lost.
+   */
+  removeEnvironment(name: string, options?: { keep?: (removed: EnvironmentValue[]) => void; onlyIfEmpty?: boolean }): string[];
   /** Renames an environment, its values and every checkout's `ks env use` of it. */
   renameEnvironment(from: string, to: string): void;
   /** Sets or clears (null) a registered checkout's `ks env use`. False when no checkout is registered at `rootPath`. */
@@ -385,6 +410,13 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
           .query("DELETE FROM secrets WHERE scope = $scope AND key = $key AND environment = $env")
           .run({ $scope: ref.scope, $key: ref.key, $env: environment }).changes > 0;
 
+  const updatedAt = (ref: SecretRef, environment: string): number =>
+    db
+      .query<{ updated_at: number }, { $scope: string; $key: string; $env: string }>(
+        "SELECT updated_at FROM secrets WHERE scope = $scope AND key = $key AND environment = $env",
+      )
+      .get({ $scope: ref.scope, $key: ref.key, $env: environment })?.updated_at ?? 0;
+
   const readValue = (ref: SecretRef, environment: string): string | null => {
     const row = db
       .query<{ value_ciphertext: Uint8Array; nonce: Uint8Array }, { $scope: string; $key: string; $env: string }>(
@@ -537,9 +569,11 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     lookupSecret(ref: SecretRef, environment: string | null): Lookup {
       const envs = rowsOf(ref);
       if (envs.length === 0) return { found: false, reason: "missing" };
-      if (envs.includes(SHARED)) return { found: true, value: readValue(ref, SHARED)!, environment: SHARED };
+      if (envs.includes(SHARED)) {
+        return { found: true, value: readValue(ref, SHARED)!, environment: SHARED, updatedAt: updatedAt(ref, SHARED) };
+      }
       if (environment !== null && envs.includes(environment)) {
-        return { found: true, value: readValue(ref, environment)!, environment };
+        return { found: true, value: readValue(ref, environment)!, environment, updatedAt: updatedAt(ref, environment) };
       }
       return { found: false, reason: "no-value-here", environment, environments: envs.sort() };
     },
@@ -590,9 +624,14 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       }).immediate();
     },
 
-    makeShared(ref: SecretRef, value: string): void {
+    makeShared(ref: SecretRef, value: string, keep?: (replaced: EnvironmentValue[]) => void): void {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       db.transaction(() => {
+        const replaced = rowsOf(ref)
+          .filter((environment) => environment !== SHARED)
+          .sort()
+          .map((environment) => ({ ...ref, environment, value: readValue(ref, environment)! }));
+        if (replaced.length > 0) keep?.(replaced);
         for (const environment of rowsOf(ref)) {
           if (environment === SHARED) continue;
           deleteSecret(ref, environment);
@@ -638,7 +677,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       }).immediate();
     },
 
-    removeEnvironment(name: string): string[] {
+    removeEnvironment(name: string, options: { keep?: (removed: EnvironmentValue[]) => void; onlyIfEmpty?: boolean } = {}): string[] {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       return db.transaction(() => {
         const rows = db
@@ -646,6 +685,10 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
             "SELECT scope, key FROM secrets WHERE environment = $env ORDER BY scope, key",
           )
           .all({ $env: name });
+        if (options.onlyIfEmpty && rows.length > 0) throw new EnvironmentNotEmptyError(rows.map((r) => `${r.scope}/${r.key}`));
+        if (rows.length > 0) {
+          options.keep?.(rows.map((r) => ({ scope: r.scope, key: r.key, environment: name, value: readValue(r, name)! })));
+        }
         for (const row of rows) {
           deleteSecret(row, name);
           record("remove", row, name);

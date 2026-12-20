@@ -150,7 +150,7 @@ test("a per-environment value never falls back", () => {
   v.addEnvironment("dev");
   v.addEnvironment("prod");
   v.setSecret(DB, "dev-url", "dev");
-  expect(v.lookupSecret(DB, "dev")).toEqual({ found: true, value: "dev-url", environment: "dev" });
+  expect(v.lookupSecret(DB, "dev")).toMatchObject({ found: true, value: "dev-url", environment: "dev" });
   expect(v.lookupSecret(DB, "prod")).toEqual({ found: false, reason: "no-value-here", environment: "prod", environments: ["dev"] });
   expect(v.lookupSecret({ scope: "web", key: "NOPE" }, "prod")).toEqual({ found: false, reason: "missing" });
   // A shared value is read in every environment.
