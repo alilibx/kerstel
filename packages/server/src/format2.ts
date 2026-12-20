@@ -399,7 +399,7 @@ export function createFormat2(ctx: Format2Context) {
     const slices = slicesOf(vaultId);
     const readable = slices.filter((s) => readersOf(next, s.id).includes(added.id));
     if (!sameSet(sliceKeys.keys(), readable.map((s) => s.id))) {
-      fail(409, "bad_request", "sliceKeys must hold every slice the new device may read, and no other. Pull and try again.");
+      fail(409, "vault_moved", "sliceKeys must hold every slice the new device may read, and no other. Fetch the keys and try again.");
     }
     if (entryOf(next, added.id)!.role !== "owner") {
       // A machine holds no directory key (spec §6): its row in sealed_keys goes.
