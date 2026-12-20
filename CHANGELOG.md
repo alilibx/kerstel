@@ -4,6 +4,13 @@ All notable changes to Kerstel are listed here. Versions follow [Semantic Versio
 
 ## 0.6.1 (unreleased)
 
+### Fixed
+
+- Kerstel Terminal no longer freezes when you paste a lot of text into a program that isn't reading its input. The paste arrives once the program reads it.
+- In Kerstel Terminal on bash, every command gets its own duration and ✓ or ✕ again on systems whose startup files make `PROMPT_COMMAND` a list, as systemd's do on recent Linux distributions. Before, commands there were mislabelled, and the Kerstel panel kept saying "Finish the running command first."
+- Kerstel Terminal's bash integration keeps your own `DEBUG` trap, so bash-preexec and prompt timings such as starship's work alongside it. A command typed with a leading space under `HISTCONTROL=ignorespace` is labelled with its own text, not the one before it.
+- After `exit` in Kerstel Terminal, the Kerstel panel works in the new shell straight away. Clearing the screen while no shell runs no longer reaches the next shell, the new shell starts at the window's size, and the exit shows even when a background job is still running.
+
 ## 0.6.0 (2026-12-20)
 
 ### Added

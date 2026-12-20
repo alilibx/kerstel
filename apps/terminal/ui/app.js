@@ -141,18 +141,31 @@
       else if (ev.kind === "exit") {
         exited = true;
         session = null;
+        running = null; // a shell that exits mid-command never sends its end mark
+        pendingWrites.length = 0;
         term.write(`\r\n\x1b[90m[Process exited${ev.code != null ? " with code " + ev.code : ""}. Press Enter to start a new shell.]\x1b[0m\r\n`);
       }
     };
-    session = await invoke("pty_spawn", { cols: term.cols, rows: term.rows, cwd: cwd || null, onEvent });
+    const { cols, rows } = term;
+    const id = await invoke("pty_spawn", { cols, rows, cwd: cwd || null, onEvent });
+    if (exited) return; // it exited before we heard back
+    session = id;
+    // A resize while the shell was starting had no session to go to.
+    if (term.cols !== cols || term.rows !== rows) invoke("pty_resize", { id, cols: term.cols, rows: term.rows }).catch(() => {});
     while (pendingWrites.length) send(pendingWrites.shift());
   }
   function send(data) {
     if (session == null) { pendingWrites.push(data); return; }
-    invoke("pty_write", { id: session, data }).catch(() => {});
+    invoke("pty_write", { id: session, data }).catch((e) => {
+      // The program has left megabytes of input unread; the rest is dropped.
+      if (String(e) === "input_full") toast("This program isn't reading its input, so the rest was not sent.", "bad");
+    });
   }
   term.onData((data) => {
-    if (exited) { if (data === "\r") { term.reset(); history.length = 0; spawn(); } return; }
+    if (exited) {
+      if (data === "\r") { term.reset(); history.length = 0; running = null; lastDivider = -1; spawn(); }
+      return;
+    }
     send(data);
   });
   term.onResize(({ cols, rows }) => {
@@ -182,7 +195,7 @@
   function clearScreen() {
     term.clear();
     lastDivider = -1;
-    send("\x0c"); // let the shell redraw its prompt
+    if (!exited) send("\x0c"); // let the shell redraw its prompt; never queue it for the next shell
     flash("clear");
   }
   async function copy() {

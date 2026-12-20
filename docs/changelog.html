@@ -54,9 +54,17 @@
 <h2 class="release-version"><a href="#0.6.1">0.6.1</a></h2>
 <span class="release-date release-unreleased">In development</span>
 </div>
+<details class="release-details">
+<summary><span class="release-count">4 changes</span></summary>
 <div class="release-body">
-<p class="release-empty">Nothing yet. The <a href="/roadmap">roadmap</a> lists what is coming next.</p>
+<section class="change-group change-fixed"><h3 class="change-type">Fixed</h3><ul>
+<li>Kerstel Terminal no longer freezes when you paste a lot of text into a program that isn&#39;t reading its input. The paste arrives once the program reads it.</li>
+<li>In Kerstel Terminal on bash, every command gets its own duration and ✓ or ✕ again on systems whose startup files make <code>PROMPT_COMMAND</code> a list, as systemd&#39;s do on recent Linux distributions. Before, commands there were mislabelled, and the Kerstel panel kept saying &quot;Finish the running command first.&quot;</li>
+<li>Kerstel Terminal&#39;s bash integration keeps your own <code>DEBUG</code> trap, so bash-preexec and prompt timings such as starship&#39;s work alongside it. A command typed with a leading space under <code>HISTCONTROL=ignorespace</code> is labelled with its own text, not the one before it.</li>
+<li>After <code>exit</code> in Kerstel Terminal, the Kerstel panel works in the new shell straight away. Clearing the screen while no shell runs no longer reaches the next shell, the new shell starts at the window&#39;s size, and the exit shows even when a background job is still running.</li>
+</ul></section>
 </div>
+</details>
 </li>
 <li class="release" id="0.6.0">
 <span class="release-marker" aria-hidden="true"></span>
