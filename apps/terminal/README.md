@@ -5,12 +5,15 @@ pseudo-terminal, so `vim`, `htop`, `ssh`, prompts and colors all work as usual. 
 adds a few quiet helpers:
 
 - **Where you are**: the current folder and git branch sit at the top of the window.
+- **Tabs**: ⌘T (Ctrl+Shift+T on Linux) opens a tab in the current folder, and ⌘W closes it. From two
+  tabs on, the top bar shows them, with the branch on the one in view. Drag a tab to move it, and
+  double-click it to name it. A dot marks a tab whose command finished while you were elsewhere.
 - **Command blocks**: a hairline separates each command, and every command shows its duration
   and a ✓ or ✕ with the exit code at the right.
 - **Key hints**: a row of shortcuts at the bottom that lights up as you use them.
   Hide it with ⌘/ (Ctrl+Shift+/ on Linux).
-- **Command palette** (⌘K, or Ctrl+Shift+K on Linux): your recent commands, common commands
-  and window actions. Choosing a command types it at the prompt; it runs only when you press Enter.
+- **Command palette** (⌘K or ⌘⇧P, or Ctrl+Shift+K or Ctrl+Shift+P on Linux): your recent
+  commands, your open tabs, common commands and window actions. Choosing a command types it at the prompt; it runs only when you press Enter.
 - **Kerstel built in** (⌘J, or Ctrl+Shift+J on Linux, or the ◆ Kerstel button): the app ships the
   `kerstel` CLI. On first launch it offers to install `kerstel` and `ks` to `~/.local/bin` (or
   `KERSTEL_INSTALL_DIR`), the same place `install.sh` uses, so they work in every terminal. The
@@ -20,7 +23,11 @@ adds a few quiet helpers:
 
 | Action          | macOS | Linux            |
 | --------------- | ----- | ---------------- |
-| Command palette | ⌘K    | Ctrl+Shift+K     |
+| Command palette | ⌘K or ⌘⇧P | Ctrl+Shift+K or Ctrl+Shift+P |
+| New tab         | ⌘T    | Ctrl+Shift+T     |
+| Close tab       | ⌘W    | Ctrl+Shift+W     |
+| Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+PgDn / Ctrl+PgUp, Ctrl+Tab / Ctrl+Shift+Tab |
+| Go to tab 1–8, last tab | ⌘1–⌘8, ⌘9 | Ctrl+Shift+1–8, Ctrl+Shift+9 |
 | Clear           | ⌘L    | Ctrl+Shift+L     |
 | Kerstel panel   | ⌘J    | Ctrl+Shift+J     |
 | Copy / Paste    | ⌘C / ⌘V | Ctrl+Shift+C / V |
@@ -43,8 +50,10 @@ Download it from [kerstel.dev/terminal](https://kerstel.dev/terminal): a `.dmg` 
 - `src-tauri/src/kerstel.rs` finds, installs and runs Kerstel. The panel runs the *installed*
   `kerstel` with `--json`, and only an allowlisted set of commands; secrets reach `kerstel set`
   on stdin, never in arguments.
-- `ui/` is the window: [xterm.js](https://xtermjs.org) for the terminal, `app.js` for the top
-  bar, blocks, hints and palette, and `kerstel.js` for the panel. `bun run vendor` copies xterm.js
+- `ui/` is the window: [xterm.js](https://xtermjs.org) for the terminal, `pane.js` for one
+  terminal and its shell (blocks and exit status included), `tabs.js` for the tabs as plain data,
+  `app.js` for the top bar, tabs, shortcuts, hints and palette, and `kerstel.js` for the panel.
+  On macOS, `src/main.rs` also sets the app's menus, whose tab items run the same actions. `bun run vendor` copies xterm.js
   into `ui/vendor/`, and `bun run sidecar` compiles the CLI into `src-tauri/binaries/`. Both run
   on their own before `cargo tauri dev` and `cargo tauri build`.
 
@@ -64,5 +73,6 @@ bun run dev                          # run it
 bun run build                        # .app and .dmg on macOS, .deb and .AppImage on Linux
 ```
 
-`cd src-tauri && cargo test` runs the Rust tests. A plain `cargo build` needs `bun run prepare-app`
+`cd src-tauri && cargo test` runs the Rust tests, and `bun test apps/terminal` (from the repo root) the
+tab model and shell integration tests. A plain `cargo build` needs `bun run prepare-app`
 once first, so the bundled CLI exists.

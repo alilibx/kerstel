@@ -4,6 +4,10 @@ All notable changes to Kerstel are listed here. Versions follow [Semantic Versio
 
 ## 0.6.1 (unreleased)
 
+### Added
+
+- Tabs in Kerstel Terminal. ⌘T (Ctrl+Shift+T on Linux) opens a tab in the folder you're in, and ⌘W (Ctrl+Shift+W) closes it. Switch tabs with ⌘1 to ⌘9 (Ctrl+Shift+1 to 9), ⌘⇧] and ⌘⇧[ (Ctrl+PgDn and Ctrl+PgUp), or Ctrl+Tab. From two tabs on, the top bar shows them, with the branch on the tab in view. Drag a tab to move it, and double-click it or use **Rename tab…** in the palette to name it. A program's own title, such as vim's or ssh's, names its tab while it runs, and a dot marks a tab whose command finished while you were elsewhere. The command palette lists your open tabs, and ⌘⇧P (Ctrl+Shift+P) opens it too. On macOS the app has its own menus, and ⌘W closes the tab, not the window. The key hints show **New tab** where they showed **Tab Complete**.
+
 ### Fixed
 
 - Kerstel Terminal no longer freezes when you paste a lot of text into a program that isn't reading its input. The paste arrives once the program reads it.

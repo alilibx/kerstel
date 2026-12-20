@@ -42,7 +42,7 @@ Rust keeps sessions in its `HashMap<u32, Session>` keyed by id, as now. Each ses
 - **Close** (⌘W): closes the focused pane. Closing the last pane closes the tab, and closing the last tab closes the window. A running program triggers a prompt first (§8.1).
 - **Switch**: ⌘1–⌘8 go to that tab and ⌘9 to the last one. ⌘⇧] and ⌘⇧[ go to the next and previous tab, and Ctrl+Tab and Ctrl+Shift+Tab work on both platforms. Clicking a tab switches to it.
 - **Reorder** by dragging a tab, or with "Move tab left" and "Move tab right" in the palette.
-- **Title**: the folder name of the tab's focused pane, as the window title is today. A program title set with OSC 0 or OSC 2 (vim, ssh, htop) replaces it while that program runs. Double-click a tab, or use "Rename tab" in the palette, to give it a fixed name. An empty name goes back to automatic.
+- **Title**: the folder name of the tab's focused pane, as the window title is today. A program title set with OSC 0 or OSC 2 (vim, ssh, htop) replaces it while that program runs. Double-click a tab, or use "Rename tab…" in the palette, to give it a fixed name; both ask for the name in the palette's input, so renaming works the same with one tab or many. An empty name goes back to automatic.
 - **Activity**: when a command finishes in a tab you're not looking at, the tab shows a small ✓ or ✕ dot until you switch to it. Nothing else changes, and nothing counts up.
 - **The bar.** With one tab, the top bar looks exactly as it does today: the folder, the branch, and the ◆ Kerstel button. From two tabs on, the left part of the same 38px bar becomes the tab strip. Each tab shows its title, and the active tab also shows its branch. The tab strip scrolls sideways when it overflows. The bar stays a drag region outside the tabs, keeps the padding for the macOS traffic lights, and keeps the ◆ Kerstel button at the right. A `+` button after the last tab opens a new tab.
 
@@ -172,7 +172,7 @@ On macOS the modifier is ⌘. On Linux it is Ctrl+Shift, because every plain Ctr
 
 The Linux split keys follow Ghostty. Ctrl+Shift+↑ and ↓ take over GNOME Terminal's scroll-a-line keys. Alt+digit is left alone, because readline uses it for numeric arguments when Option or Alt is Meta.
 
-The key-hint footer gains two hints, **New tab** and **Split**. Every other new action is in the palette, which adds a **Tabs** group listing the open tabs to switch to. The palette also shows a chord in full, such as ⌘⇧D, where today it can only show the modifier and one key.
+The key-hint footer gains two hints, **New tab** and **Split**. To keep the footer on one row at the default window width, **New tab** replaces the **Tab Complete** hint, which only repeated what every shell does. Every other new action is in the palette, which adds a **Tabs** group listing the open tabs to switch to. The palette also shows a chord in full, such as ⌘⇧D, where today it can only show the modifier and one key.
 
 ## 12. Delivery
 
