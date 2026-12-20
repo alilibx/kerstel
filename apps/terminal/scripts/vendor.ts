@@ -13,6 +13,7 @@ const files: [string, string][] = [
   [join(pkg("@xterm/xterm"), "css/xterm.css"), "xterm.css"],
   [join(pkg("@xterm/addon-fit"), "lib/addon-fit.js"), "addon-fit.js"],
   [join(pkg("@xterm/addon-search"), "lib/addon-search.js"), "addon-search.js"],
+  [join(pkg("@xterm/addon-web-links"), "lib/addon-web-links.js"), "addon-web-links.js"],
 ];
 for (const [from, to] of files) copyFileSync(from, join(out, to));
 console.log(`vendored ${files.length} files into ui/vendor`);

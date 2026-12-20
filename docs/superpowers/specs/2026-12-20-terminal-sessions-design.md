@@ -91,8 +91,9 @@ The shell hooks already mark each prompt (OSC 133 A), the start of each command'
 
 - URLs (`http`, `https`) and OSC 8 hyperlinks are underlined on hover and open with ⌘-click (Ctrl-click on Linux) in the default browser. A plain click never opens anything, so selecting text stays safe.
 - File paths that exist, either absolute or relative to the pane's folder, open the same way with the system's default app. A path followed by `:line` or `:line:col` opens the file.
-- No other schemes are opened. An OSC 8 link whose text differs from its target shows the target in a tooltip before you click.
-- Opening uses `tauri-plugin-opener`, which is allowed only `http`, `https` and file paths.
+- No other schemes are opened. An OSC 8 link whose text differs from its target shows the target in a tooltip before you click. Hovering any link for a moment also says how to open it.
+- A file that would run something when opened (an app, a script or launcher by its extension, or any file marked executable) is shown in the file manager instead, so a click never runs a program.
+- Opening goes through a Rust command, `open_link`, which checks the target and calls `tauri-plugin-opener` itself. The webview gets no opener permission of its own.
 
 ## 8. Staying in flow
 

@@ -39,6 +39,9 @@
      * @param {(pane: Pane) => void} [o.onFocus]
      * @param {(e: KeyboardEvent, pane: Pane) => boolean} o.onKey  true when the key belongs to the app
      * @param {(text: string, kind?: string) => void} o.toast
+     * @param {(e: MouseEvent, target: string, pane: Pane) => void} o.onLink  a link was clicked
+     * @param {(e: MouseEvent, target: string, shown: string) => void} o.onLinkHover
+     * @param {() => void} o.onLinkLeave
      */
     constructor(o) {
       this.o = o;
@@ -73,12 +76,25 @@
         macOptionIsMeta: true,
         allowTransparency: true,
         theme: THEME,
+        // OSC 8 hyperlinks. Only http, https and file links are opened, by Rust.
+        linkHandler: {
+          allowNonHttpProtocols: true,
+          activate: (e, uri) => o.onLink(e, uri, this),
+          hover: (e, uri, range) => o.onLinkHover(e, uri, this.textIn(range)),
+          leave: () => o.onLinkLeave(),
+        },
       }));
       this.fitAddon = new FitAddon.FitAddon();
       term.loadAddon(this.fitAddon);
       this.search = new SearchAddon.SearchAddon({ highlightLimit: 2000 });
       term.loadAddon(this.search);
       this.search.onDidChangeResults((r) => o.onFindResults?.(this, r));
+      term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => o.onLink(e, uri, this), {
+        hover: (e, uri) => o.onLinkHover(e, uri, uri),
+        leave: () => o.onLinkLeave(),
+      }));
+      this.pathCache = new Map(); // "folder\0word" -> { ok, at }
+      term.registerLinkProvider({ provideLinks: (y, done) => this.pathLinks(y, done) });
       term.open(this.inner);
       term.textarea?.addEventListener("focus", () => o.onFocus?.(this));
       term.attachCustomKeyEventHandler((e) => !o.onKey(e, this));
@@ -195,6 +211,57 @@
       if (this.cwd !== path || this.disposed) return; // moved on meanwhile
       this.branch = branch || null;
       this.o.onChange(this);
+    }
+
+    // ---------- file paths ----------
+    /** Links for the words on buffer line `y` (1-based) that are files or folders that exist. */
+    async pathLinks(y, done) {
+      const line = this.term.buffer.active.getLine(y - 1);
+      if (!line || this.disposed) return done(undefined);
+      // The line's text, and the column each character sits in (wide characters take two).
+      let text = "";
+      const cols = [];
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars() || " ";
+        for (let i = 0; i < chars.length; i++) cols.push(x);
+        text += chars;
+      }
+      const found = KTPaths.candidates(text);
+      if (!found.length) return done(undefined);
+      const cwd = this.cwd;
+      const now = performance.now();
+      const key = (w) => cwd + "\0" + w;
+      const unknown = found.filter((c) => !(now - (this.pathCache.get(key(c.text))?.at ?? -1e9) < 5000));
+      if (unknown.length) {
+        let ok = [];
+        try { ok = await invoke("paths_exist", { cwd, candidates: unknown.map((c) => c.text) }); } catch {}
+        unknown.forEach((c, i) => this.pathCache.set(key(c.text), { ok: !!ok[i], at: now }));
+        if (this.pathCache.size > 2000) this.pathCache.clear();
+      }
+      const links = found
+        .filter((c) => this.pathCache.get(key(c.text))?.ok)
+        .map((c) => ({
+          range: { start: { x: cols[c.start] + 1, y }, end: { x: cols[c.end - 1] + 1, y } },
+          text: c.text,
+          activate: (e, t) => this.o.onLink(e, t, this),
+          hover: (e, t) => this.o.onLinkHover(e, t, t),
+          leave: () => this.o.onLinkLeave(),
+        }));
+      done(links.length ? links : undefined);
+    }
+
+    /** The text the terminal shows in a range (1-based, end inclusive). */
+    textIn(range) {
+      const b = this.term.buffer.active;
+      let s = "";
+      for (let y = range.start.y; y <= range.end.y; y++) {
+        const line = b.getLine(y - 1);
+        if (!line) break;
+        s += line.translateToString(true, y === range.start.y ? range.start.x - 1 : 0, y === range.end.y ? range.end.x : line.length);
+      }
+      return s;
     }
 
     // ---------- the shell ----------

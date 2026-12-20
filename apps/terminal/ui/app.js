@@ -43,6 +43,9 @@
       onChange: () => renderBar(),
       onFocus: (pane) => focusPane(pane),
       onFindResults,
+      onLink: openLink,
+      onLinkHover: showLinkTip,
+      onLinkLeave: hideLinkTip,
       onKey: (e) => appShortcut(e),
       toast,
       onCommandDone: (pane, cmd, code) => {
@@ -472,6 +475,48 @@
   $("findClose").addEventListener("click", () => closeFind());
   // The buttons leave the focus in the input, so typing carries on.
   findBar.addEventListener("mousedown", (e) => { if (e.target !== findIn) e.preventDefault(); });
+
+  // ---------- links ----------
+  // ⌘-click (Ctrl-click on Linux) opens a link; a plain click never does, so
+  // selecting text stays safe. Rust decides what may be opened.
+  const linkKey = isMac ? "⌘" : "Ctrl";
+  const linkTip = $("linktip");
+  let tipTimer = 0;
+
+  function openLink(e, target, pane) {
+    if (!(isMac ? e.metaKey : e.ctrlKey)) return;
+    hideLinkTip();
+    invoke("open_link", { target, cwd: pane.cwd || null }).catch((err) =>
+      toast(String(err) === "not_found" ? "Kerstel Terminal opens only web links and files that exist." : `Could not open it: ${err}`, "bad"));
+  }
+
+  /** After a moment, says how to open the link, and shows its target when the text hides it. */
+  function showLinkTip(e, target, shown) {
+    clearTimeout(tipTimer);
+    const x = e.clientX, y = e.clientY;
+    tipTimer = setTimeout(() => {
+      const hidden = shown.trim() !== target.trim();
+      linkTip.replaceChildren();
+      if (hidden) {
+        const t = document.createElement("div");
+        t.className = "linktarget";
+        t.textContent = target;
+        linkTip.append(t);
+      }
+      const how = document.createElement("div");
+      how.textContent = `${linkKey}-click to open`;
+      linkTip.append(how);
+      linkTip.hidden = false;
+      const r = linkTip.getBoundingClientRect();
+      linkTip.style.left = Math.max(8, Math.min(x + 12, innerWidth - r.width - 8)) + "px";
+      linkTip.style.top = (y + 18 + r.height > innerHeight ? y - r.height - 8 : y + 18) + "px";
+    }, 450);
+  }
+
+  function hideLinkTip() {
+    clearTimeout(tipTimer);
+    linkTip.hidden = true;
+  }
 
   // ---------- window actions ----------
   const modLabel = isMac ? "⌘" : "Ctrl⇧";

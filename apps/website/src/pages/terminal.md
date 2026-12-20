@@ -53,6 +53,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 - Tabs: ⌘T (Ctrl+Shift+T on Linux) opens one in the folder you're in, and ⌘1 to ⌘9 switch between them. A dot marks a tab whose command finished while you were elsewhere. ⌘N opens another window.
 - Split panes: ⌘D (Ctrl+Shift+O) splits right and ⌘⇧D (Ctrl+Shift+E) splits down. Drag the line between panes to resize them, and ⌘⇧↩ zooms one to fill the tab.
 - Find: ⌘F (Ctrl+Shift+F) searches a pane's scrollback as you type, with a count of the matches.
+- Links: ⌘-click (Ctrl-click) opens web links and file paths in what you've printed, such as `src/main.rs:12`. A plain click never opens anything.
 - A hairline between commands, with each command's duration and a ✓ or ✕ with its exit code.
 - A row of key hints that lights up as you use them. Hide it once you know them.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.

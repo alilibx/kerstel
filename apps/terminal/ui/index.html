@@ -33,6 +33,8 @@
     <span class="hint hide" data-hint="toggle"><kbd data-mod>/</kbd>Hide</span>
   </footer>
 
+  <div class="linktip" id="linktip" role="tooltip" hidden></div>
+
   <div class="find" id="find" role="search" aria-label="Find" hidden>
     <input id="findIn" autocomplete="off" spellcheck="false" placeholder="Find">
     <span class="findcount" id="findCount" aria-live="polite"></span>
@@ -54,10 +56,12 @@
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
   <script src="vendor/addon-search.js"></script>
+  <script src="vendor/addon-web-links.js"></script>
   <div class="toast" id="toast" hidden></div>
 
   <script src="tabs.js"></script>
   <script src="layout.js"></script>
+  <script src="paths.js"></script>
   <script src="pane.js"></script>
   <script src="app.js"></script>
   <script src="kerstel.js"></script>

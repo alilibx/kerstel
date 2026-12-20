@@ -110,6 +110,15 @@ kbd {
 .pane { container-type: inline-size; }
 @container (max-width: 340px) { .findcount, .findopt { display: none; } }
 
+/* Link tooltip: how to open it, and where it goes when the text doesn't say */
+.linktip {
+  position: fixed; z-index: 20; max-width: min(520px, 80vw); padding: 6px 9px; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+  font: 11px var(--mono); color: var(--faint); box-shadow: 0 8px 24px rgb(0 0 0 / .35);
+}
+.linktip[hidden] { display: none; }
+.linktarget { color: var(--text); margin-bottom: 3px; overflow-wrap: anywhere; }
+
 /* Command palette */
 .pal { position: fixed; inset: 0; background: rgb(0 0 0 / .35); display: flex; justify-content: center; align-items: flex-start; padding-top: 72px; z-index: 10; }
 .pal[hidden] { display: none; }
