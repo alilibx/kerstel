@@ -85,7 +85,7 @@ function server() {
   const fetch: Fetch = async (request) => {
     const response = await app.fetch(request, "127.0.0.1");
     if (!new URL(request.url).pathname.endsWith("/v1/health") || !response.ok) return response;
-    return Response.json({ ...(await response.json()), formats: [1] });
+    return Response.json({ ...((await response.json()) as object), formats: [1] });
   };
   return { app, clock, fetch, db };
 }
