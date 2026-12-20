@@ -48,6 +48,16 @@ describe.skipIf(!bash)("bash integration", () => {
     expect(labels(ms)).toEqual(["echo one", "echo spaced", "echo one", "exit"]);
   });
 
+  test("labels a skipped command that starts like the one before with its own text", () => {
+    const ms = marks("HISTCONTROL=ignoreboth\n", ["echo one", " echo", "exit"]);
+    expect(labels(ms)).toEqual(["echo one", "echo", "exit"]);
+  });
+
+  test("labels a repeated pipeline in full", () => {
+    const ms = marks("HISTCONTROL=ignoreboth\n", ["echo a | cat", "echo a | cat", "true && echo b", "true && echo b", "exit"]);
+    expect(labels(ms)).toEqual(["echo a | cat", "echo a | cat", "true && echo b", "true && echo b", "exit"]);
+  });
+
   test("keeps the user's own DEBUG trap working", () => {
     const hits = join(home, "hits");
     rmSync(hits, { force: true });

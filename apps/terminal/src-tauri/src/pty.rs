@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ struct Session {
     master: Box<dyn MasterPty + Send>,
     /// Bytes for the shell. A writer thread owns the PTY's writer, so a program
     /// that stops reading blocks only that thread, never the app or other sessions.
-    input: Sender<Vec<u8>>,
+    input: Input,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -38,11 +38,25 @@ pub enum PtyEvent {
     Exit { code: Option<u32> },
 }
 
+/// The queue in front of a session's writer thread, with a count of the bytes in it.
+#[derive(Clone)]
+struct Input {
+    tx: Sender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+}
+
+/// How much input may wait for a program that isn't reading it. Past this, more
+/// is refused rather than held in memory.
+const MAX_QUEUED_INPUT: usize = 4 * 1024 * 1024;
+
+/// The error `write` returns when the queue is full; the UI says so.
+pub(crate) const INPUT_FULL: &str = "input_full";
+
 /// What the reader and waiter threads tell the forwarder.
 enum Out {
     Data(Vec<u8>),
     Eof,
-    Exited(Option<u32>),
+    Exited,
 }
 
 /// How long output may still arrive after the shell exits. A job the shell left
@@ -71,17 +85,27 @@ impl Sessions {
         let mut kill_unheard = child.clone_killer();
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
 
-        let (input, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let input = Input { tx, queued: Arc::new(AtomicUsize::new(0)) };
+        let queued = Arc::clone(&input.queued);
         std::thread::spawn(move || {
             for bytes in input_rx {
-                if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
+                let written = writer.write_all(&bytes).and_then(|_| writer.flush());
+                queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+                if written.is_err() {
                     break;
                 }
             }
         });
 
+        // The reader and the waiter also record what they saw here, so the
+        // forwarder knows about an exit even while output is queued ahead of it.
+        let exited: Arc<Mutex<Option<(Option<u32>, Instant)>>> = Arc::default();
+        let reader_done = Arc::new(AtomicBool::new(false));
+
         let (out, out_rx) = mpsc::channel::<Out>();
         let out_reader = out.clone();
+        let done = Arc::clone(&reader_done);
         std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             loop {
@@ -95,11 +119,14 @@ impl Sessions {
                     }
                 }
             }
+            done.store(true, Ordering::SeqCst);
             let _ = out_reader.send(Out::Eof);
         });
+        let exit_state = Arc::clone(&exited);
         std::thread::spawn(move || {
             let code = child.wait().ok().map(|st| st.exit_code());
-            let _ = out.send(Out::Exited(code));
+            *exit_state.lock().unwrap() = Some((code, Instant::now()));
+            let _ = out.send(Out::Exited);
         });
 
         let sessions = Arc::clone(&self.map);
@@ -107,20 +134,31 @@ impl Sessions {
             let mut pending = Vec::new();
             let mut listening = true;
             let mut eof = false;
-            let mut exit: Option<(Option<u32>, Instant)> = None;
             loop {
+                let exit = *exited.lock().unwrap();
+                if eof && exit.is_some() {
+                    break;
+                }
                 let msg = match exit {
-                    None => match out_rx.recv() {
-                        Ok(m) => m,
-                        Err(_) => break,
-                    },
-                    Some((_, at)) => {
+                    // The shell is gone but something still holds the PTY open, such
+                    // as a job it left running: forward output a little longer, then
+                    // report the exit even if that job keeps printing.
+                    Some((_, at)) if !reader_done.load(Ordering::SeqCst) => {
                         let left = DRAIN_AFTER_EXIT.saturating_sub(at.elapsed());
+                        if left.is_zero() {
+                            break;
+                        }
                         match out_rx.recv_timeout(left) {
                             Ok(m) => m,
                             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
                         }
                     }
+                    // Otherwise everything the PTY will ever send is queued or on
+                    // its way: forward all of it, up to the end of output.
+                    _ => match out_rx.recv() {
+                        Ok(m) => m,
+                        Err(_) => break,
+                    },
                 };
                 match msg {
                     Out::Data(bytes) => {
@@ -132,20 +170,11 @@ impl Sessions {
                             let _ = kill_unheard.kill();
                         }
                     }
-                    Out::Eof => {
-                        eof = true;
-                        if exit.is_some() {
-                            break;
-                        }
-                    }
-                    Out::Exited(code) => {
-                        exit = Some((code, Instant::now()));
-                        if eof {
-                            break;
-                        }
-                    }
+                    Out::Eof => eof = true,
+                    Out::Exited => {} // only wakes the loop to look at `exited`
                 }
             }
+            let exit = *exited.lock().unwrap();
             sessions.lock().unwrap().remove(&id);
             if listening {
                 emit(PtyEvent::Exit { code: exit.and_then(|(c, _)| c) });
@@ -156,10 +185,20 @@ impl Sessions {
         Ok(id)
     }
 
-    /// Queues bytes for the shell and returns at once.
+    /// Queues bytes for the shell and returns at once. Refuses them with
+    /// `INPUT_FULL` while a program has left too much of its input unread.
     pub(crate) fn write(&self, id: u32, bytes: Vec<u8>) -> Result<(), String> {
         let input = self.map.lock().unwrap().get(&id).map(|s| s.input.clone()).ok_or("session closed")?;
-        input.send(bytes).map_err(|_| "session closed".to_string())
+        let waiting = input.queued.load(Ordering::Relaxed);
+        if waiting > 0 && waiting + bytes.len() > MAX_QUEUED_INPUT {
+            return Err(INPUT_FULL.into());
+        }
+        input.queued.fetch_add(bytes.len(), Ordering::Relaxed);
+        let len = bytes.len();
+        input.tx.send(bytes).map_err(|_| {
+            input.queued.fetch_sub(len, Ordering::Relaxed);
+            "session closed".to_string()
+        })
     }
 
     pub(crate) fn resize(&self, id: u32, size: PtySize) -> Result<(), String> {
@@ -338,6 +377,31 @@ mod tests {
     }
 
     #[test]
+    fn a_background_job_that_keeps_printing_does_not_hold_back_the_exit() {
+        let sessions = Sessions::default();
+        let (tx, rx) = mpsc::channel();
+        // A slow listener, so output is always waiting in the queue after the exit.
+        let emit = move |ev| {
+            std::thread::sleep(Duration::from_millis(2));
+            tx.send(ev).is_ok()
+        };
+        // `set -m` puts the job in its own process group, as an interactive shell
+        // does, so it outlives the shell and keeps the PTY open.
+        sessions.spawn(sh("set -m; yes xxxxxxxxxxxxxxxx & sleep 0.2; exit 5"), size(), emit).unwrap();
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(4);
+        let mut exit = None;
+        while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if let PtyEvent::Exit { code } = ev {
+                exit = Some(code);
+                break;
+            }
+        }
+        assert_eq!(exit, Some(Some(5)));
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    }
+
+    #[test]
     fn writing_to_a_program_that_never_reads_returns_at_once() {
         let sessions = Sessions::default();
         let (id, rx) = run(&sessions, "stty -echo; sleep 30");
@@ -346,6 +410,16 @@ mod tests {
         for _ in 0..64 {
             sessions.write(id, vec![b'a'; 16 * 1024]).unwrap();
         }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // It keeps no more than the limit waiting, and refuses the rest at once.
+        let mut refused = false;
+        for _ in 0..(MAX_QUEUED_INPUT / (64 * 1024) + 2) {
+            if sessions.write(id, vec![b'a'; 64 * 1024]) == Err(INPUT_FULL.to_string()) {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "input past the limit is refused");
         assert!(started.elapsed() < Duration::from_secs(1));
         sessions.kill(id);
         let (_, exit) = until_exit(&rx, Duration::from_secs(5));

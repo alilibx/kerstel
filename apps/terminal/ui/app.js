@@ -156,7 +156,10 @@
   }
   function send(data) {
     if (session == null) { pendingWrites.push(data); return; }
-    invoke("pty_write", { id: session, data }).catch(() => {});
+    invoke("pty_write", { id: session, data }).catch((e) => {
+      // The program has left megabytes of input unread; the rest is dropped.
+      if (String(e) === "input_full") toast("This program isn't reading its input, so the rest was not sent.", "bad");
+    });
   }
   term.onData((data) => {
     if (exited) {

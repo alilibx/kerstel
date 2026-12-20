@@ -38,10 +38,21 @@ _ks_preexec() {
   local raw line
   raw=$(HISTTIMEFORMAT= builtin history 1)
   line=$(printf '%s' "$raw" | sed 's/^ *[0-9]* *//')
-  # History skipped this command (HISTCONTROL=ignorespace, ignoredups, HISTIGNORE).
-  # Unless it repeats the last entry, label it with the command bash is running.
-  if [ "$raw" = "$_ks_hist_before" ] && [ "${line#"$BASH_COMMAND"}" = "$line" ]; then
-    line=$BASH_COMMAND
+  # History skipped this command (HISTCONTROL=ignorespace, ignoredups, HISTIGNORE),
+  # so the newest entry is the one before. Keep it only when this command repeats
+  # it: bash is running all of it, or its first part before `|`, `;` or `&`.
+  # Otherwise label it with the command bash is running.
+  if [ "$raw" = "$_ks_hist_before" ]; then
+    local rest=${line#"$BASH_COMMAND"}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    if [ "${line#"$BASH_COMMAND"}" = "$line" ]; then
+      line=$BASH_COMMAND
+    else
+      case "$rest" in
+        "" | "|"* | ";"* | "&"*) ;;
+        *) line=$BASH_COMMAND ;;
+      esac
+    fi
   fi
   printf '\e]6973;cmd;%s\a' "$(printf '%s' "$line" | base64 | tr -d '\n')"
   printf '\e]133;C\a'
