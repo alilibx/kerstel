@@ -21,6 +21,8 @@ adds a few quiet helpers:
 - **Reopens your windows and tabs**: on launch, each window comes back where it was, with its
   tabs, their names and splits, and a fresh shell in each pane's folder. Scrollback, output and
   commands are never saved. Turn it off with **Reopen windows and tabs…** in the palette.
+- **Drop a file to type its path**: drop files on a pane and their paths appear at its prompt,
+  quoted for the shell and followed by a space. Nothing runs until you press Enter.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
   folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
   not typing in are dimmed a little.

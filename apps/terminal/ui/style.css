@@ -43,6 +43,8 @@ body {
 .pane > .term { position: absolute; inset: 12px 6px 6px 18px; }
 .tabview.multi .pane > .term { inset: 10px 6px 6px 14px; }
 .pane[hidden] { display: none; }
+/* Files dragged over a pane: dropping them types their paths there. */
+.pane.dropping::after { content: ""; position: absolute; inset: 4px; z-index: 5; pointer-events: none; border: 1.5px dashed rgba(74, 222, 128, .7); border-radius: 8px; background: rgba(74, 222, 128, .06); }
 .tabview.multi .pane .xterm-screen { transition: opacity .12s; }
 .tabview.multi .pane:not(.on) .xterm-screen { opacity: .82; }
 .divider { flex: 0 0 0; position: relative; z-index: 1; }

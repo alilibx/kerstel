@@ -1066,6 +1066,39 @@
     })), at);
   }
 
+  // ---------- dropping files ----------
+  // Files dropped on a pane type their paths at its prompt, quoted for the
+  // shell; nothing runs until Enter. A tab dragged along the bar carries no
+  // paths, so it never lights a pane.
+  let dropOn = null; // the pane lit while files are dragged over it
+  function paneAt(position) {
+    const ratio = window.devicePixelRatio || 1;
+    const el = document.elementFromPoint(position.x / ratio, position.y / ratio);
+    return el && tabs.active?.layout.panes().find((p) => p.el.contains(el)) || null;
+  }
+  function lightDrop(pane) {
+    if (dropOn === pane) return;
+    dropOn?.el.classList.remove("dropping");
+    dropOn = pane;
+    pane?.el.classList.add("dropping");
+  }
+  let dragging = false; // files, not a tab, are being dragged
+  window.__TAURI__.webview?.getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+    if (e.type === "enter") dragging = e.paths.length > 0;
+    if (!dragging) return;
+    if (e.type === "enter" || e.type === "over") { lightDrop(paneAt(e.position) ?? active()); return; }
+    lightDrop(null);
+    dragging = false;
+    if (e.type !== "drop" || answer) return;
+    const pane = paneAt(e.position) ?? active();
+    if (!pane) return;
+    const { text, skipped } = KTDrop.typed(e.paths);
+    if (pane !== active()) goToPane(pane);
+    if (text) pane.paste(text);
+    pane.focus();
+    if (skipped) toast(skipped === 1 ? "Left out a file whose name has control characters." : `Left out ${skipped} files whose names have control characters.`);
+  }).catch(() => {});
+
   {
     const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
     webview?.listen("show-pane", (e) => showPane(Number(e.payload))).catch(() => {});
