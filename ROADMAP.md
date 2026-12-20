@@ -61,6 +61,14 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 
 - [x] Kerstel Terminal release builds for macOS and Linux ([#121](https://github.com/alilibx/kerstel/issues/121))
 
+## 0.6.0: environments
+
+- [ ] Environments (dev, staging, prod): one value per environment where a key needs it, picked by where the code runs, with `init` keeping `.env.production` and similar files instead of collapsing them ([#19](https://github.com/alilibx/kerstel/issues/19))
+
+## 0.7.0: machines
+
+- [ ] Machines: give a server, a CI runner, or an agent's sandbox only one project's secrets in one environment, read-only unless granted write, optionally until an end time, enforced by encryption ([#133](https://github.com/alilibx/kerstel/issues/133))
+
 ## Next: access gating
 
 - [ ] Approval prompt the first time an unknown process asks for a key ([#14](https://github.com/alilibx/kerstel/issues/14))
@@ -69,8 +77,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [ ] Bind the vault data key to user presence through the Secure Enclave on macOS and the TPM on Windows, so bypassing the daemon there yields nothing ([#54](https://github.com/alilibx/kerstel/issues/54))
 - [ ] Lock and unlock the vault, once unlock can ask for proof of presence ([#12](https://github.com/alilibx/kerstel/issues/12))
 
-## Later: teams, environments, and Windows
+## Later: teams and Windows
 
 - [ ] Windows binaries and a PowerShell installer ([#17](https://github.com/alilibx/kerstel/issues/17))
-- [ ] Environments (dev, staging, prod) ([#19](https://github.com/alilibx/kerstel/issues/19))
 - [ ] Shared vaults ([#20](https://github.com/alilibx/kerstel/issues/20))
