@@ -67,7 +67,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 
 ## 0.6.0: environments
 
-- [ ] Environments (dev, staging, prod): one value per environment where a key needs it, picked by where the code runs, with `init` keeping `.env.production` and similar files instead of collapsing them ([#19](https://github.com/alilibx/kerstel/issues/19))
+- [x] Environments (dev, staging, prod): one value per environment where a key needs it, picked by where the code runs, with `init` keeping `.env.production` and similar files instead of collapsing them ([#19](https://github.com/alilibx/kerstel/issues/19))
 
 ## 0.7.0: machines
 

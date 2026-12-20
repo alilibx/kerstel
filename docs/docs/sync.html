@@ -353,6 +353,7 @@ tailscale serve --bg 8787
 <pre><code>kerstel: 1 sync conflict. Run `ks sync` to choose which value stays.
 </code></pre>
 <p><code>kerstel sync</code> in a terminal asks about each conflict, naming the other device and the time of its change. It shows each value only as its length. <code>--reveal</code> shows both values. <code>kerstel sync --keep local</code> or <code>--keep remote</code> settles every conflict in a script. The value that loses goes to an encrypted backup under <code>~/.kerstel/backups/_sync/</code>. So does any value a pull replaces or deletes.</p>
+<p>In a vault that syncs environments, a value the server no longer holds is a conflict too, with the other side a deletion: records are signed, but nothing can vouch for one that&#39;s missing, so Kerstel asks instead of deleting the value here. Choose <code>remote</code> if the key really was removed on another device.</p>
 <h2>Remove a device</h2>
 <pre><code class="language-bash">kerstel sync devices
 kerstel sync remove-device old-laptop

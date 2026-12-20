@@ -73,7 +73,7 @@ kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment's value
 
 ## Sync
 
-Environments sync between your devices with the rest of the vault: the list of environments, and each value in its own environment. Each project's values in each environment are encrypted under their own key, every value is signed by the device that wrote it, and each device checks those signatures against the vault's list of devices, so a server can't slip in a value of its own. See [Sync](/docs/sync).
+Environments sync between your devices with the rest of the vault: the list of environments, and each value in its own environment. Each project's values in each environment are encrypted under their own key, every value is signed by the device that wrote it, and each device checks those signatures against the vault's list of devices, so a server can't slip in a value of its own. An environment removed on one device goes on the others with its values, which each device backs up first under `~/.kerstel/backups/_sync/`. A device that has changed a value in it and not synced yet keeps the environment, and brings it back for the others. See [Sync](/docs/sync).
 
 A vault you started syncing before environments uses the older sync format, which can't carry them. On such a vault, `kerstel env add` and `kerstel init` say so. To move it to the new format:
 
