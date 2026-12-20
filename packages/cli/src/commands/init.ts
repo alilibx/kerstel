@@ -4,6 +4,8 @@ import { openContext, type CliContext } from "../context";
 import { cliCommand, isCompiledBinary } from "../daemon/spawn";
 import { DESTINATION_CHOICES, explain, isSafeToDisplay, type Suggestion } from "../init/classify";
 import { collectKeys, loadEnvFiles, type CollectedKey, type LoadedEnvFile } from "../init/collect";
+import { applyEnvironmentPlan, envFilesOf, environmentsClosing, planEnvironments, type EnvironmentPlan } from "../init/environments";
+import { environmentFor, lookupFailure, type EnvironmentChoice } from "../environment";
 import { createBackup, type BackupVaultValue } from "../init/backup";
 import { detectProject, isBinaryBackupName, type DetectedProject } from "../init/detect";
 import { walk } from "../scan/walk";
@@ -42,11 +44,12 @@ import { interactive, note, step, withSpinner } from "../ui/steps";
 import { renderTable } from "../ui/table";
 import { theme } from "../ui/theme";
 import { VERSION } from "../version";
-import { readStoredReferences } from "../vault/meta";
+import { readStoredReferences, readVaultSyncs } from "../vault/meta";
 import {
   canonicalRoot,
   checkScopeOwner,
   projectForRoot,
+  readEnvironmentFacts,
   readProjectRows,
   scopeCollisionMessage,
   scopeShareMessage,
@@ -104,6 +107,8 @@ export interface InitOptions {
   scope?: string;
   globalKeys: Set<string>;
   keepKeys: Set<string>;
+  /** Keep one value per key even when `.env.<name>` files differ (spec 2026-12-20 §4.3). */
+  noEnvironments: boolean;
 }
 
 function splitKeys(raw: string): string[] {
@@ -122,6 +127,7 @@ export function parseInitArgs(args: string[], cwd: string): InitOptions | { erro
     fromStdin: false,
     globalKeys: new Set<string>(),
     keepKeys: new Set<string>(),
+    noEnvironments: false,
   };
 
   for (let i = 0; i < args.length; i += 1) {
@@ -134,6 +140,8 @@ export function parseInitArgs(args: string[], cwd: string): InitOptions | { erro
       options.nonInteractive = true;
     } else if (arg === "--from-stdin") {
       options.fromStdin = true;
+    } else if (arg === "--no-environments") {
+      options.noEnvironments = true;
     } else if (arg === "--scope") {
       const value = args[++i];
       // A flag as the next token means the value is missing, not that the
@@ -152,7 +160,7 @@ export function parseInitArgs(args: string[], cwd: string): InitOptions | { erro
       return {
         error:
           `Unknown option "${arg}". ${cliName()} init accepts: --yes, --dry-run, --scope <name>, ` +
-          "--global KEY[,KEY], --keep KEY[,KEY], --non-interactive, --from-stdin.",
+          "--global KEY[,KEY], --keep KEY[,KEY], --no-environments, --non-interactive, --from-stdin.",
       };
     }
   }
@@ -174,6 +182,14 @@ async function readStdin(): Promise<string> {
 interface SuppliedValue {
   ref: SecretRef;
   value: string;
+  /** Set for a key with a value per environment: the one environment it was asked for. */
+  environment?: string;
+}
+
+/** A reference this machine can't resolve, and the environment its value is asked for (unset: shared). */
+interface MissingKey {
+  key: CollectedKey;
+  environment?: string;
 }
 
 /** Where `--from-stdin` values come from, read once however many packages ask. */
@@ -215,20 +231,26 @@ export function suppliedValue(json: Record<string, unknown>, rel: string, key: s
  * has approved the plan (rule 2).
  */
 async function fillMissingReferences(
-  missing: CollectedKey[],
+  missing: MissingKey[],
   options: InitOptions,
   prompter: Prompter,
   run: { label: string; rel: string },
   readSupplied: SuppliedJson,
 ): Promise<SuppliedValue[] | number> {
   const at = (text: string) => (run.label ? `${run.label}: ${text}` : text);
-  const files = [...new Set(missing.flatMap((key) => key.files))];
+  const files = [...new Set(missing.flatMap(({ key }) => key.files))];
   step(
     at(
       `This machine is missing ${missing.length === 1 ? "1 value" : `${missing.length} values`} ` +
         `that ${files.join(", ")} ${files.length === 1 ? "references" : "reference"}:`,
     ),
-    renderTable(missing.map((key) => [key.key, dim(formatReference(key.reference!.scope, key.reference!.key))])),
+    renderTable(
+      missing.map(({ key, environment }) => [
+        key.key,
+        dim(formatReference(key.reference!.scope, key.reference!.key)),
+        environment ? dim(`in ${environment}`) : "",
+      ]),
+    ),
   );
 
   if (options.dryRun) {
@@ -247,11 +269,11 @@ async function fillMissingReferences(
   }
 
   const values: SuppliedValue[] = [];
-  for (const [i, key] of missing.entries()) {
+  for (const [i, { key, environment }] of missing.entries()) {
     const ref = key.reference!;
     let value: unknown = suppliedValue(supplied, run.rel, key.key);
     if (value === undefined) {
-      value = await prompter.text(at(`${key.key} · ${i + 1} of ${missing.length}`), {
+      value = await prompter.text(at(`${key.key}${environment ? ` in ${environment}` : ""} · ${i + 1} of ${missing.length}`), {
         secret: true,
         flag: "--from-stdin",
       });
@@ -260,14 +282,14 @@ async function fillMissingReferences(
       fail(`No value supplied for ${formatReference(ref.scope, ref.key)}. Nothing was stored.`);
       return 2;
     }
-    values.push({ ref, value });
+    values.push(environment ? { ref, value, environment } : { ref, value });
   }
 
   return values;
 }
 
 function storeSupplied(vault: Vault, values: SuppliedValue[]): void {
-  for (const { ref, value } of values) vault.setSecret(ref, value);
+  for (const { ref, value, environment } of values) vault.setSecret(ref, value, environment);
 }
 
 interface Decision {
@@ -299,6 +321,7 @@ interface Decision {
  */
 function showValue(decision: Decision): boolean {
   return (
+    decision.key.environments === null &&
     decision.target === "plaintext" &&
     decision.suggestion === "plaintext" &&
     !decision.fixed &&
@@ -306,17 +329,62 @@ function showValue(decision: Decision): boolean {
   );
 }
 
+/**
+ * The classifier's verdict on a key. A key with a value per environment is
+ * judged by each value: plain text is suggested only when every one would be,
+ * so a production credential behind a localhost dev value still goes to the
+ * vault.
+ */
+function explainKey(key: CollectedKey): ReturnType<typeof explain> {
+  const values = key.environments ? Object.values(key.environments) : [key.value];
+  const verdicts = values.map((value) => explain(key.key, value));
+  return verdicts.find((verdict) => verdict.suggestion !== "plaintext") ?? verdicts[0]!;
+}
+
 function destinationLabel(target: Suggestion, scope: string): string {
   return DESTINATION_CHOICES(scope).find((choice) => choice.value === target)!.label;
 }
 
+/** A key's values: one shared value, or one per environment. */
+type Stored = string | Record<string, string>;
+
+/** What the files give a key: its value per environment, or its one value. */
+function fileStored(key: CollectedKey): Stored {
+  return key.environments ?? key.value;
+}
+
+function sameStored(a: Stored, b: Stored): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length && names.every((name) => b[name] === a[name]);
+}
+
+/** One string per distinct Stored, for comparing keys across packages. */
+function fingerprint(stored: Stored): string {
+  return JSON.stringify(typeof stored === "string" ? stored : Object.entries(stored).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** Every value of a stored key, as backup entries. */
+function backupValues(ref: SecretRef, stored: Stored): BackupVaultValue[] {
+  if (typeof stored === "string") return [{ ...ref, value: stored }];
+  return Object.entries(stored).map(([environment, value]) => ({ ...ref, value, environment }));
+}
+
+/** The vault's values of a key, shared or per environment. Null when it has none. */
+function vaultStored(vault: Vault, ref: SecretRef): Stored | null {
+  const summary = vault.describeSecret(ref);
+  if (summary === null) return null;
+  if (summary.environments === null) return vault.getSecret(ref);
+  return Object.fromEntries(summary.environments.map((name) => [name, vault.getSecret(ref, name) ?? ""]));
+}
+
 /**
  * What `decideTargets` may ask the vault. `has` works in a dry run (names
- * only); `value` is null there, since the dry run never opens the vault.
+ * only); `stored` is null there, since the dry run never opens the vault.
  */
 interface VaultLookup {
   has(ref: SecretRef): boolean;
-  value(ref: SecretRef): string | null;
+  stored(ref: SecretRef): Stored | null;
   canCompare: boolean;
 }
 
@@ -346,7 +414,9 @@ function acrossPackages(
 ): Map<DecideInput, Map<string, { kind: "same" | "differs"; labels: string[] }>> {
   const byKey = new Map<string, { label: string; value: string }[]>();
   for (const input of packages) {
-    for (const key of input.keys) byKey.set(key.key, [...(byKey.get(key.key) ?? []), { label: input.label, value: key.value }]);
+    for (const key of input.keys) {
+      byKey.set(key.key, [...(byKey.get(key.key) ?? []), { label: input.label, value: fingerprint(fileStored(key)) }]);
+    }
   }
   const out = new Map<DecideInput, Map<string, { kind: "same" | "differs"; labels: string[] }>>();
   for (const input of packages) {
@@ -355,7 +425,8 @@ function acrossPackages(
       const holders = byKey.get(key.key)!;
       if (holders.length < 2) continue;
       const labels = holders.map((h) => h.label);
-      found.set(key.key, { kind: holders.every((h) => h.value === key.value) ? "same" : "differs", labels });
+      const mine = fingerprint(fileStored(key));
+      found.set(key.key, { kind: holders.every((h) => h.value === mine) ? "same" : "differs", labels });
     }
     out.set(input, found);
   }
@@ -386,13 +457,14 @@ async function decideTargets(
     const ref = { scope: GLOBAL_SCOPE, key: key.key };
     if (!vault.has(ref)) return null;
     if (!vault.canCompare) return "unknown";
-    return vault.value(ref) === key.value ? "same" : "differs";
+    const stored = vault.stored(ref);
+    return stored !== null && sameStored(stored, fileStored(key)) ? "same" : "differs";
   };
   const across = acrossPackages(packages);
   const decisions: Decision[] = packages.flatMap((input) =>
     input.keys.map((key): Decision => {
       const { scope, label } = input;
-      const { suggestion, reason } = explain(key.key, key.value);
+      const { suggestion, reason } = explainKey(key);
       const base = { key, scope, label, suggestion, vaultEntry: null, keepVault: false, sharedDiffers: false };
       if (options.keepKeys.has(key.key)) return { ...base, target: "plaintext", reason, fixed: true };
       if (options.globalKeys.has(key.key)) return { ...base, target: "global", reason, fixed: true };
@@ -432,7 +504,10 @@ async function decideTargets(
     const ref = { scope: d.target === "global" ? GLOBAL_SCOPE : d.scope, key: d.key.key };
     if (!vault.has(ref)) d.vaultEntry = null;
     else if (!vault.canCompare) d.vaultEntry = "unknown";
-    else d.vaultEntry = vault.value(ref) === d.key.value ? "same" : "differs";
+    else {
+      const stored = vault.stored(ref);
+      d.vaultEntry = stored !== null && sameStored(stored, fileStored(d.key)) ? "same" : "differs";
+    }
   };
   const noteFor = (d: Decision): string | undefined =>
     d.vaultEntry === "same"
@@ -446,7 +521,9 @@ async function decideTargets(
             : (d.reason.startsWith("same value in ") && d.target === "global") ||
                 (d.reason.startsWith("different values in ") && d.target === "project")
               ? d.reason
-              : undefined;
+              : d.key.environments !== null && d.target !== "plaintext"
+                ? `per environment: ${Object.keys(d.key.environments).join(", ")}`
+                : undefined;
 
   const showOverview = (title: string): void => {
     decisions.forEach(compare);
@@ -516,7 +593,9 @@ async function decideTargets(
         );
         decision.target = await prompter.select(
           `${labelled(decision.label, decision.key.key)} · ${i + 1} of ${open.length}\n` +
-            `${valueColumn(decision.key.value, showValue(decision))} · from ${decision.key.source}\n` +
+            (decision.key.environments
+              ? `per environment: ${Object.keys(decision.key.environments).join(", ")}\n`
+              : `${valueColumn(decision.key.value, showValue(decision))} · from ${decision.key.source}\n`) +
             dim(decision.reason),
           choices,
           decision.target,
@@ -1076,7 +1155,7 @@ function preparePackage(
         `!  ${at(
           `${key.key} differs between ${key.source} and ${key.conflicts.join(", ")}. Kerstel keeps the ` +
             `${key.source} reference and points every file at it; the others survive only in the encrypted ` +
-            "backup. (Kerstel has no environments yet.)",
+            "backup.",
         )}`,
       ),
     );
@@ -1205,27 +1284,80 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
   const storedNames = options.dryRun ? readStoredReferences(vaultPath()) : null;
   const ctx = options.dryRun ? null : await openContext();
   try {
+    // Any value at all, shared or in some environment.
     const inVault = (ref: SecretRef): boolean =>
-      ctx ? ctx.vault.getSecret(ref) !== null : storedNames!.has(`${ref.scope}/${ref.key}`);
+      ctx ? ctx.vault.describeSecret(ref) !== null : storedNames!.has(`${ref.scope}/${ref.key}`);
 
     // --- Teammate flow ------------------------------------------------------
+    // Spec 2026-12-20 §4.3: a reference is missing when code in this checkout
+    // can't read it, which for a key with a value per environment means the
+    // environment code reads here. Only that one value is asked for.
     const readSupplied = suppliedJsonReader();
     const supplied = new Map<PackageRun, SuppliedValue[]>();
     for (const run of runs) {
-      const missing = run.keys.filter((key) => key.reference !== null && !inVault(key.reference));
+      let choice: EnvironmentChoice = { ok: true, environment: null };
+      if (ctx) {
+        choice = environmentFor(ctx.vault, { cwd: run.detected.root });
+        if (!choice.ok) {
+          fail(labelled(run.label, choice.message));
+          return 2;
+        }
+      }
+      const environment = choice.ok ? choice.environment : null;
+      const missing: MissingKey[] = [];
+      const skipped = new Set<string>();
+      for (const key of run.keys) {
+        if (key.reference === null) continue;
+        if (!ctx) {
+          if (!inVault(key.reference)) missing.push({ key });
+          continue;
+        }
+        const found = ctx.vault.lookupSecret(key.reference, environment);
+        if (found.found) continue;
+        if (found.reason === "missing") missing.push({ key });
+        else if (found.environment !== null) {
+          missing.push({ key, environment: found.environment });
+          for (const other of found.environments) skipped.add(other);
+        } else {
+          console.log(yellow(`!  ${labelled(run.label, lookupFailure(key.reference, found))}`));
+        }
+      }
       let values: SuppliedValue[] = [];
       if (missing.length > 0) {
         const result = await fillMissingReferences(missing, options, prompter, run, readSupplied);
         if (typeof result === "number") return result;
         values = result;
+        if (skipped.size > 0 && environment !== null && !options.dryRun) {
+          info(
+            labelled(
+              run.label,
+              `Asked only for ${environment}, the environment code reads here. ` +
+                `${[...skipped].sort().join(", ")} ${skipped.size === 1 ? "keeps its" : "keep their"} own values: ` +
+                `set one with ${cliName()} set <scope>/<KEY> --env <name>.`,
+            ),
+          );
+        }
       }
       supplied.set(run, values);
     }
 
+    // --- Environments ---------------------------------------------------------
+    // Spec 2026-12-20 §4.3: `.env.<name>` files that load different values
+    // become a value per environment, once the user agrees to the mapping.
+    const environmentPlan = await planEnvironments(
+      runs,
+      ctx
+        ? { environments: ctx.vault.listEnvironments(), syncs: ctx.vault.sync.enabled() }
+        : { environments: readEnvironmentFacts(vaultPath(), null).environments, syncs: readVaultSyncs(vaultPath()) },
+      { noEnvironments: options.noEnvironments },
+      prompter,
+    );
+    if (environmentPlan) applyEnvironmentPlan(runs, environmentPlan);
+
     // --- Overview and "Look right?" -----------------------------------------
     const lookup: VaultLookup = {
       has: inVault,
-      value: (ref) => (ctx ? ctx.vault.getSecret(ref) : null),
+      stored: (ref) => (ctx ? vaultStored(ctx.vault, ref) : null),
       canCompare: ctx !== null,
     };
     const inputs = runs.map((run) => ({
@@ -1244,13 +1376,18 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
     // last, silently, and hand the other package the wrong credential.
     const writes = new Map<string, { label: string; value: string }[]>();
     const write = (ref: SecretRef, label: string, value: string): void => {
+      // A value per environment compares as the whole set.
       const id = formatReference(ref.scope, ref.key);
       writes.set(id, [...(writes.get(id) ?? []), { label, value }]);
     };
-    for (const run of runs) for (const { ref, value } of supplied.get(run)!) write(ref, run.label, value);
+    for (const run of runs) {
+      for (const { ref, value, environment } of supplied.get(run)!) {
+        write(ref, run.label, fingerprint(environment ? { [environment]: value } : value));
+      }
+    }
     for (const d of allDecisions) {
       if (d.target === "plaintext" || d.keepVault) continue;
-      write({ scope: d.target === "global" ? GLOBAL_SCOPE : d.scope, key: d.key.key }, d.label, d.key.value);
+      write({ scope: d.target === "global" ? GLOBAL_SCOPE : d.scope, key: d.key.key }, d.label, fingerprint(fileStored(d.key)));
     }
     const clashes = [...writes].filter(([, ws]) => new Set(ws.map((w) => w.value)).size > 1);
     if (clashes.length > 0) {
@@ -1472,6 +1609,12 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
 
     // Past the dry-run return, so the vault is open.
     const context = ctx!;
+    // Before any package stores a value in them. `ks env add` adds the
+    // default with the first environment, and so does this.
+    // Only when a value is going in one: keys the user kept in plain text need none.
+    if (allDecisions.some((d) => d.key.environments !== null && d.target !== "plaintext" && !d.keepVault)) {
+      for (const name of environmentPlan?.added ?? []) context.vault.addEnvironment(name);
+    }
 
     // --- Apply, package by package ------------------------------------------------
     // Monorepo spec §4 step 9: a package that fails stops the run with the
@@ -1483,6 +1626,9 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
       let result: number;
       try {
         result = await applyPackage(plan, gitignore, context);
+        if (result === 0 && environmentPlan) {
+          context.vault.setEnvFiles(canonicalRoot(plan.run.detected.root), envFilesOf(plan.run.loaded, environmentPlan));
+        }
       } catch (error) {
         if (!plan.run.label) throw error;
         fail(`${plan.run.label}: ${(error as Error).message}`);
@@ -1531,6 +1677,9 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
         );
       }
       closing.push(`Run your scripts as usual, in each package or from the root.`);
+    }
+    if (environmentPlan && allDecisions.some((d) => d.key.environments !== null && d.target !== "plaintext")) {
+      closing.push(environmentsClosing(environmentPlan));
     }
     closing.push(`${cliName()} doctor checks the setup any time.`);
     if (!anyPlaintextLeft) {
@@ -1621,8 +1770,8 @@ async function applyPackage(plan: PackagePlan, gitignore: GitignoreChange | null
       for (const decision of decisions) {
         if (decision.vaultEntry !== "differs") continue;
         const ref = { scope: decision.target === "global" ? GLOBAL_SCOPE : run.scope, key: decision.key.key };
-        const value = decision.keepVault ? decision.key.value : vault.getSecret(ref);
-        if (value !== null) losers.push({ ...ref, value });
+        const lost = decision.keepVault ? fileStored(decision.key) : vaultStored(vault, ref);
+        if (lost !== null) losers.push(...backupValues(ref, lost));
       }
       return createBackup({
         scope: run.scope,
@@ -1647,10 +1796,12 @@ async function applyPackage(plan: PackagePlan, gitignore: GitignoreChange | null
       vault.registerProject(run.scope, canonicalRoot(run.detected.root), run.detected.packageName);
       storeSupplied(vault, plan.supplied);
       for (const decision of toStore) {
-        vault.setSecret(
-          { scope: decision.target === "global" ? GLOBAL_SCOPE : run.scope, key: decision.key.key },
-          decision.key.value,
-        );
+        const ref = { scope: decision.target === "global" ? GLOBAL_SCOPE : run.scope, key: decision.key.key };
+        if (decision.key.environments !== null) vault.setPerEnvironment(ref, decision.key.environments);
+        // The file's one value replaces values per environment the vault held,
+        // once the user chose it over them.
+        else if (vault.describeSecret(ref)?.environments) vault.makeShared(ref, decision.key.value);
+        else vault.setSecret(ref, decision.key.value);
       }
     },
   );
@@ -1696,12 +1847,27 @@ async function applyPackage(plan: PackagePlan, gitignore: GitignoreChange | null
   }
 
   // --- Self-check ---------------------------------------------------------------
-  // Any vault-bound key will do, stored now or kept: `expected` is read from the vault.
-  const probeDecision = decisions.find((decision) => decision.target !== "plaintext");
-  if (!probeDecision) return 0;
-  const probeScope = probeDecision.target === "global" ? GLOBAL_SCOPE : run.scope;
-  const expected = vault.getSecret({ scope: probeScope, key: probeDecision.key.key });
-  if (expected === null) return 0;
+  // Any vault-bound key will do, stored now or kept: `expected` is read from
+  // the vault, in the environment a wired process here reads. A shared key
+  // first, then one with a value in that environment; none of either, no check.
+  const choice = environmentFor(vault, { cwd: run.detected.root });
+  const environment = choice.ok ? choice.environment : null;
+  let probeDecision: Decision | undefined;
+  let probeScope = run.scope;
+  let expected: string | null = null;
+  const candidates = decisions
+    .filter((decision) => decision.target !== "plaintext")
+    .sort((a, b) => Number(a.key.environments !== null) - Number(b.key.environments !== null));
+  for (const decision of candidates) {
+    const scope = decision.target === "global" ? GLOBAL_SCOPE : run.scope;
+    const found = vault.lookupSecret({ scope, key: decision.key.key }, environment);
+    if (!found.found) continue;
+    probeDecision = decision;
+    probeScope = scope;
+    expected = found.value;
+    break;
+  }
+  if (!probeDecision || expected === null) return 0;
 
   let result: SelfCheckResult;
   try {

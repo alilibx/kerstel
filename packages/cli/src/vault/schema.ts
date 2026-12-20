@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /**
  * Ordered migrations. Index 0 takes the database from version 0 to version 1.
@@ -175,6 +175,14 @@ const MIGRATIONS: string[] = [
 
   ALTER TABLE projects ADD COLUMN environment TEXT;
   ALTER TABLE audit_log ADD COLUMN environment TEXT;
+  `,
+  // 6 -> 7: which environment each `.env.<suffix>` file of a checkout went to
+  // when `init` split its values, as a JSON object of suffix to environment
+  // name (null for a file the user skipped). `uninstall` restores each file
+  // from it, so a file the user renamed (`.env.production` → `live`) gets
+  // that environment's value back. NULL where `init` never split anything.
+  `
+  ALTER TABLE projects ADD COLUMN env_files TEXT;
   `,
 ];
 

@@ -273,20 +273,55 @@ const SUFFIX_ALIASES: Record<string, string> = {
 };
 
 /**
- * The environment an env file's values belong to: `.env.<name>` and
- * `.env.<name>.local` map to `<name>`, or to its usual short form
- * (`production` → `prod`), when the vault has that environment. Every other
- * file, `.env` and `.env.local` included, holds what code reads on your
- * devices: the default environment, or null when there is none.
+ * The environment part of an env file's name: `production` for
+ * `.env.production` and `.env.production.local`, lowercased. Null for `.env`
+ * and `.env.local`, which every environment loads.
  */
-export function environmentForEnvFile(fileName: string, environments: string[]): string | null {
+export function envFileSuffix(fileName: string): string | null {
+  // Lazy, so `.env.prod.eu.local` is suffix `prod.eu` (which no environment
+  // can be named, so init skips it) rather than a file every environment loads.
+  const match = /^\.env\.(.+?)(\.local)?$/.exec(fileName);
+  return match && match[1] !== "local" ? match[1]!.toLowerCase() : null;
+}
+
+/**
+ * The environment name to suggest for an env file suffix: an environment the
+ * vault already has under that name or its usual short form, else the short
+ * form (`production` → `prod`), else the suffix as written. Null when the
+ * suffix can't be an environment name.
+ */
+export function suggestEnvironmentName(suffix: string, environments: string[]): string | null {
   const known = new Set(environments);
-  const match = /^\.env\.([^.]+)(\.local)?$/.exec(fileName);
-  const suffix = match && match[1] !== "local" ? match[1]!.toLowerCase() : null;
+  const alias = SUFFIX_ALIASES[suffix];
+  if (known.has(suffix)) return suffix;
+  if (alias && known.has(alias)) return alias;
+  const name = alias ?? suffix;
+  return isEnvironmentName(name) ? name : null;
+}
+
+/**
+ * The environment an env file's values belong to. `files` is where `init`
+ * put each suffix's values (`ProjectRecord.envFiles`), and wins: a file the
+ * user renamed (`.env.production` → `live`) maps to that name, and one it
+ * skipped to the default. Otherwise `.env.<name>` and `.env.<name>.local`
+ * map to `<name>`, or to its usual short form (`production` → `prod`), when
+ * the vault has that environment. Every other file, `.env` and `.env.local`
+ * included, holds what code reads on your devices: the default environment,
+ * or null when there is none.
+ */
+export function environmentForEnvFile(
+  fileName: string,
+  environments: string[],
+  files: Record<string, string | null> = {},
+): string | null {
+  const known = new Set(environments);
+  const suffix = envFileSuffix(fileName);
   if (suffix) {
-    if (known.has(suffix)) return suffix;
+    const chosen = Object.hasOwn(files, suffix) ? files[suffix] : undefined;
+    if (chosen && known.has(chosen)) return chosen;
+    if (chosen === undefined && known.has(suffix)) return suffix;
     const alias = SUFFIX_ALIASES[suffix];
-    if (alias && known.has(alias)) return alias;
+    if (chosen === undefined && alias && known.has(alias)) return alias;
   }
   return known.has(DEFAULT_ENVIRONMENT) ? DEFAULT_ENVIRONMENT : null;
 }

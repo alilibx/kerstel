@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { openContext, type CliContext } from "../context";
 import { isDaemonRunning } from "../daemon/client";
+import { environmentFor } from "../environment";
 import { isCompiledBinary } from "../daemon/spawn";
 import { projectStatus } from "../init/status";
 import { fail } from "../output";
@@ -186,7 +187,8 @@ export async function doctorCommand(
   try {
     // Started first, so the network round trip overlaps the local checks.
     const latestVersion = deps.latestVersion();
-    const project = projectStatus(cwd, ctx.vault);
+    const here = environmentFor(ctx.vault, { cwd });
+    const project = projectStatus(cwd, ctx.vault, here.ok ? here.environment : null);
     const sync = glanceSync(ctx.vault.file);
     // Also overlapped. It gives up after SERVER_CHECK_MS, so an offline server never holds doctor up longer.
     const installedServer = sync.on && readInstallRecord() !== null ? installedServerVersion(ctx) : undefined;
