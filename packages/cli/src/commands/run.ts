@@ -1,6 +1,7 @@
 import { openContext } from "../context";
+import { TICKET_VARIABLE, environmentFor, issueTicket, lookupFailure, takeEnvFlag } from "../environment";
 import { fail } from "../output";
-import { formatReference, isShorthand, parseReference } from "../reference";
+import { isShorthand, parseReference } from "../reference";
 import { cliName } from "../ui/cli-name";
 import { refuseMissingExecutable, spawnChild } from "./spawn";
 
@@ -9,11 +10,17 @@ import { refuseMissingExecutable, spawnChild } from "./spawn";
  * front and execs the command with plaintext values injected. Used for anything
  * the runtime hook cannot reach, such as IDE run configurations.
  */
-export async function runCommand(args: string[]): Promise<number> {
+export async function runCommand(rawArgs: string[]): Promise<number> {
+  const flags = takeEnvFlag(rawArgs);
+  if (flags.error) {
+    fail(flags.error);
+    return 2;
+  }
+  const args = flags.rest;
   const separator = args.indexOf("--");
   const command = separator === -1 ? args : args.slice(separator + 1);
   if (command.length === 0) {
-    fail(`Usage: ${cliName()} run -- <command> [args...]`);
+    fail(`Usage: ${cliName()} run [--env <name>] -- <command> [args...]`);
     return 2;
   }
 
@@ -25,6 +32,11 @@ export async function runCommand(args: string[]): Promise<number> {
   const ctx = await openContext();
   const env: Record<string, string> = {};
   try {
+    const choice = environmentFor(ctx.vault, { flag: flags.env });
+    if (!choice.ok) {
+      fail(choice.message);
+      return 1;
+    }
     for (const [name, value] of Object.entries(process.env)) {
       if (typeof value !== "string") continue;
       const ref = parseReference(value, name);
@@ -32,11 +44,11 @@ export async function runCommand(args: string[]): Promise<number> {
         env[name] = value;
         continue;
       }
-      const resolved = ctx.vault.getSecret(ref);
-      if (resolved === null) {
+      const found = ctx.vault.lookupSecret(ref, choice.environment);
+      if (!found.found) {
         fail(
-          `No secret at ${formatReference(ref.scope, ref.key)} (referenced by ${name})` +
-            (isShorthand(value)
+          `${lookupFailure(ref, found)} (referenced by ${name})` +
+            (found.reason === "missing" && isShorthand(value)
               ? `. ${name} is ${value}, so Kerstel looked for ${ref.scope}/${name}. ` +
                 `If ${name} was copied from another variable, write ${value}/<KEY>.`
               : ""),
@@ -47,9 +59,13 @@ export async function runCommand(args: string[]): Promise<number> {
       // process without the daemon seeing it, so the audit row the daemon
       // would have written has to be written here -- otherwise the log claims
       // these secrets were never read.
-      ctx.vault.record("run", ref);
-      env[name] = resolved;
+      ctx.vault.record("run", ref, choice.environment);
+      env[name] = found.value;
     }
+    // The child, and any `kerstel exec` a wired script inside it starts, stay
+    // in this environment.
+    if (choice.environment !== null) env[TICKET_VARIABLE] = issueTicket(choice.environment);
+    else delete env[TICKET_VARIABLE];
   } finally {
     ctx.vault.close();
   }

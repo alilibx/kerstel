@@ -9,7 +9,7 @@ const { MAX_LINE_CHARS, PROTOCOL_VERSION } = require("./protocol.js");
 // `port` is the MessagePort half handed over by the bridge. Results go back on
 // it rather than on parentPort, because the bridge drains replies with
 // receiveMessageOnPort() while its own thread is blocked in Atomics.wait().
-const { socketPath, tokenFile, timeoutMs, control, port } = workerData;
+const { socketPath, tokenFile, ticket, timeoutMs, control, port } = workerData;
 
 /**
  * The current session token, read from its 0600 file on every request.
@@ -209,6 +209,7 @@ port.on("message", (request) => {
       pid: request.pid,
       processName: request.processName,
       cwd: request.cwd,
+      ...(ticket ? { ticket } : {}),
     })}\n`;
 
     const write = () => conn.write(line);

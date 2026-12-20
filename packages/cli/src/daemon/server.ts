@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { createChainSource, type ChainSource } from "../audit/chain";
-import type { Vault } from "../vault/store";
+import { TICKET_VARIABLE, chooseEnvironment, lookupFailure } from "../environment";
+import { canonicalRoot } from "../vault/projects";
+import type { Lookup, Vault } from "../vault/store";
 import {
   LineDecoder,
   PROTOCOL_VERSION,
@@ -165,18 +167,32 @@ export async function startDaemon(options: DaemonOptions): Promise<DaemonHandle>
             return errorResponse(id, "bad_request", "resolve requires string scope and key");
           }
 
+          // The environment: the ticket's, or the one the CLI would pick for
+          // this working directory with no flag. Never the daemon's own
+          // KERSTEL_ENV: its environment is an allowlist, and a setting there
+          // would apply to every app at once.
+          const cwd = typeof message.cwd === "string" ? message.cwd : null;
+          const checkout = cwd ? vault.checkoutFor(canonicalRoot(cwd)) : null;
+          const choice = chooseEnvironment({
+            env: typeof message.ticket === "string" && message.ticket ? { [TICKET_VARIABLE]: message.ticket } : {},
+            environments: vault.listEnvironments(),
+            checkout: checkout ? { rootPath: checkout.rootPath, environment: checkout.environment ?? null } : null,
+          });
+          if (!choice.ok) return errorResponse(id, "bad_request", choice.message);
+
           // Distinct from the outer catch: this tells "wrong key, can't
-          // decrypt" apart from "key simply isn't there" (Vault.getSecret's
+          // decrypt" apart from "key simply isn't there" (Vault.lookupSecret's
           // contract), which the generic guard below cannot.
-          let value: string | null;
+          let found: Lookup;
           try {
-            value = vault.getSecret({ scope, key });
+            found = vault.lookupSecret({ scope, key }, choice.environment);
           } catch {
             return errorResponse(id, "internal", "Could not decrypt the stored value");
           }
-          if (value === null) {
-            return errorResponse(id, "not_found", `No secret at ks:${scope}/${key}`);
+          if (!found.found) {
+            return errorResponse(id, "not_found", lookupFailure({ scope, key }, found));
           }
+          const value = found.value;
 
           const pid = Number.isInteger(message.pid) && (message.pid as number) > 0 ? (message.pid as number) : null;
           vault.appendAudit({
@@ -187,10 +203,11 @@ export async function startDaemon(options: DaemonOptions): Promise<DaemonHandle>
             pid,
             processName: typeof message.processName === "string" ? message.processName : null,
             chain: pid === null ? null : chainFor(pid),
-            cwd: typeof message.cwd === "string" ? message.cwd : null,
+            cwd,
+            environment: choice.environment,
           });
 
-          return { v: PROTOCOL_VERSION, id, ok: true, op: "resolve", value };
+          return { v: PROTOCOL_VERSION, id, ok: true, op: "resolve", value, environment: choice.environment };
         }
 
         default:

@@ -27,7 +27,11 @@ export class DaemonError extends Error {
 }
 
 export interface DaemonClient {
-  resolve(scope: string, key: string, meta?: { pid?: number; processName?: string; cwd?: string | null; purpose?: "reveal" }): Promise<string>;
+  resolve(
+    scope: string,
+    key: string,
+    meta?: { pid?: number; processName?: string; cwd?: string | null; purpose?: "reveal"; ticket?: string },
+  ): Promise<string>;
   status(): Promise<StatusOk>;
   lock(): Promise<void>;
   shutdown(): Promise<void>;
@@ -157,6 +161,7 @@ export async function connectDaemon(options: ConnectOptions = {}): Promise<Daemo
           processName: meta?.processName ?? basename(process.argv[0] ?? "unknown"),
           cwd: meta?.cwd === undefined ? currentDir() : meta.cwd,
           ...(meta?.purpose ? { purpose: meta.purpose } : {}),
+          ...(meta?.ticket ? { ticket: meta.ticket } : {}),
         }),
       );
       if (!("value" in response)) throw new DaemonError("internal", "Malformed resolve response");

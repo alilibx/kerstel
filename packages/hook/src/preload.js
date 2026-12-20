@@ -18,6 +18,10 @@ function install() {
   // long as it stayed valid. A path unlocks nothing: the worker reads the 0600
   // file when it needs it, and the file is the daemon's to rotate.
   const tokenFile = process.env.KERSTEL_TOKEN_FILE;
+  // The environment to read in, as `kerstel exec` issued it. Read once, here,
+  // before any app code can load a dotenv file over it. The daemon checks its
+  // MAC, so a ticket a project's own files supply names nothing it will serve.
+  const ticket = process.env.KERSTEL_ENV_TICKET || null;
 
   if (!socketPath || !tokenFile) {
     // Nothing to resolve against. Leave process.env exactly as found so an
@@ -59,6 +63,7 @@ function install() {
       bridge = createBridge({
         socketPath,
         tokenFile,
+        ticket,
         timeoutMs: Number(process.env.KERSTEL_TIMEOUT_MS) || 5_000,
         workerFile: hook.workerFile,
       });

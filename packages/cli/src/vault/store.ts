@@ -8,10 +8,47 @@ import { SCHEMA_VERSION, migrate } from "./schema";
 
 export { SCHEMA_VERSION };
 
+/** A key's single value, used in every environment. Environments and machines spec §3. */
+export const SHARED = "";
+
 export interface SecretSummary {
   scope: string;
   key: string;
+  /** The newest write to any of the key's values. */
   updatedAt: number;
+  /** The environments the key has a value in, sorted; null for a key with one shared value. */
+  environments: string[] | null;
+}
+
+/** What a lookup in one environment found. Spec §4.2: a per-environment key never falls back. */
+export type Lookup =
+  | { found: true; value: string; /** SHARED or the environment read. */ environment: string; /** When this value was last written. */ updatedAt: number }
+  | { found: false; reason: "missing" }
+  | { found: false; reason: "no-value-here"; environment: string | null; environments: string[] };
+
+/** One value in one environment, as `makeShared` and `removeEnvironment` hand it to `keep`. */
+export interface EnvironmentValue {
+  scope: string;
+  key: string;
+  environment: string;
+  value: string;
+}
+
+/** `removeEnvironment` with `onlyIfEmpty` found values in the environment. */
+export class EnvironmentNotEmptyError extends Error {
+  constructor(readonly holding: string[]) {
+    super(`The environment holds values: ${holding.join(", ")}.`);
+  }
+}
+
+/** A write that would give a key both a shared value and per-environment values. */
+export class KeyModeError extends Error {
+  constructor(
+    message: string,
+    readonly mode: "shared" | "per-environment",
+  ) {
+    super(message);
+  }
 }
 
 export interface ProjectRecord {
@@ -20,6 +57,8 @@ export interface ProjectRecord {
   /** The package.json name when `init` last ran here, or null (no name, or registered before schema 3). */
   packageName: string | null;
   createdAt: number;
+  /** The checkout's `ks env use`, or null. Absent where only the other fields were read. */
+  environment?: string | null;
 }
 
 export type AuditAction = "resolve" | "run" | "reveal" | "set" | "remove" | "sync" | "device";
@@ -38,6 +77,8 @@ export interface AuditEntry {
   chain?: string[] | null;
   /** Only selects `project_id` (deepest registered checkout containing it); never stored. */
   cwd?: string | null;
+  /** The environment the value was read or written in; null where none applies. */
+  environment?: string | null;
 }
 
 export interface AuditRow {
@@ -50,6 +91,8 @@ export interface AuditRow {
   processName: string | null;
   chain: string[] | null;
   project: { name: string; rootPath: string } | null;
+  /** The environment the value was read or written in; null or absent where none applies. */
+  environment?: string | null;
 }
 
 export interface AuditFilter {
@@ -119,15 +162,61 @@ export interface SyncTable {
 }
 
 export interface Vault {
-  setSecret(ref: SecretRef, value: string): void;
-  getSecret(ref: SecretRef): string | null;
+  /**
+   * Stores one value: the shared value by default, or the value in
+   * `environment`. Throws KeyModeError when that would give the key both a
+   * shared value and per-environment values; `makePerEnvironment` and
+   * `makeShared` convert a key from one to the other.
+   */
+  setSecret(ref: SecretRef, value: string, environment?: string): void;
+  /** One stored value exactly: the shared one by default. No fallback. Null when there is none. */
+  getSecret(ref: SecretRef, environment?: string): string | null;
+  /**
+   * The value code reads in `environment`: the shared value if the key has
+   * one, else its value in `environment`. Null `environment` means none was
+   * chosen (a vault with no environments).
+   */
+  lookupSecret(ref: SecretRef, environment: string | null): Lookup;
+  /** One row per key. */
   listSecrets(scope?: string): SecretSummary[];
-  removeSecret(ref: SecretRef): boolean;
+  /** One key's row, as listSecrets gives it, or null. */
+  describeSecret(ref: SecretRef): SecretSummary | null;
+  /** Removes every value of the key, or only its value in `environment`. Whether anything was removed. */
+  removeSecret(ref: SecretRef, environment?: string): boolean;
+  /** Copies a key's shared value into each of `environments` and removes the shared value, in one transaction. */
+  makePerEnvironment(ref: SecretRef, environments: string[]): void;
+  /**
+   * Replaces every per-environment value of a key with one shared value, in
+   * one transaction. `keep` gets the values being replaced, read inside that
+   * transaction, before they go: a backup written there misses no write.
+   */
+  makeShared(ref: SecretRef, value: string, keep?: (replaced: EnvironmentValue[]) => void): void;
+  /** Sorted. */
+  listEnvironments(): string[];
+  addEnvironment(name: string): void;
+  /**
+   * Removes an environment and every value in it. The values removed, as
+   * `scope/KEY`. `keep` gets them first, inside the transaction. With
+   * `onlyIfEmpty`, an environment that holds any value is left alone and
+   * EnvironmentNotEmptyError names the keys, so a value added after the
+   * caller's own check is never lost.
+   */
+  removeEnvironment(name: string, options?: { keep?: (removed: EnvironmentValue[]) => void; onlyIfEmpty?: boolean }): string[];
+  /** Renames an environment, its values and every checkout's `ks env use` of it. */
+  renameEnvironment(from: string, to: string): void;
+  /** Sets or clears (null) a registered checkout's `ks env use`. False when no checkout is registered at `rootPath`. */
+  setCheckoutEnvironment(rootPath: string, environment: string | null): boolean;
+  /** The deepest registered checkout containing `dir`, or null. */
+  checkoutFor(dir: string): ProjectRecord | null;
   registerProject(name: string, rootPath: string, packageName?: string | null): void;
   listProjects(): ProjectRecord[];
   appendAudit(entry: AuditEntry): void;
-  /** Writes an audit row stamped with this vault's actor. A null ref writes an empty scope and key. The row's id. */
-  record(event: AuditAction, ref: SecretRef | null): number;
+  /**
+   * Writes an audit row stamped with this vault's actor. A null ref writes an
+   * empty scope and key. `environment` is the one the value was read or
+   * written in. The row's id.
+   */
+  record(event: AuditAction, ref: SecretRef | null, environment?: string | null): number;
   /** Moves a row's time to now. For a reveal whose value only became the stored one after the row was written. */
   restampAudit(id: number): void;
   /** Newest first. A number means `{ limit: n }`. */
@@ -225,9 +314,10 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
           .get({ $cwd: entry.cwd })
       : null;
     return Number(db.query(
-      `INSERT INTO audit_log (ts, event, scope, key, pid, process_name, chain, project_id)
-       VALUES ($ts, $event, $scope, $key, $pid, $proc, $chain, $project)`,
+      `INSERT INTO audit_log (ts, event, scope, key, pid, process_name, chain, project_id, environment)
+       VALUES ($ts, $event, $scope, $key, $pid, $proc, $chain, $project, $env)`,
     ).run({
+      $env: entry.environment ?? null,
       $ts: entry.ts,
       $event: entry.event,
       $scope: entry.scope,
@@ -240,7 +330,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
   };
 
   /** One row for this vault's actor; runs inside the caller's transaction when there is one. */
-  const record = (event: AuditAction, ref: SecretRef | null): number =>
+  const record = (event: AuditAction, ref: SecretRef | null, environment: string | null = null): number =>
     insertAudit({
       ts: now(),
       event,
@@ -250,6 +340,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
       processName: actor.processName,
       chain: actor.chain(),
       cwd: actor.cwd,
+      environment: environment || null,
     });
 
   const syncOn = (): boolean =>
@@ -265,22 +356,108 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     ).run({ $scope: ref.scope, $key: ref.key });
   };
 
-  const writeSecret = (ref: SecretRef, value: string): void => {
+  /** The environments a key has values in: [SHARED] for a shared key, [] for none. Unsorted. */
+  const rowsOf = (ref: SecretRef): string[] =>
+    db
+      .query<{ environment: string }, { $scope: string; $key: string }>(
+        "SELECT environment FROM secrets WHERE scope = $scope AND key = $key",
+      )
+      .all({ $scope: ref.scope, $key: ref.key })
+      .map((r) => r.environment);
+
+  const label = (ref: SecretRef): string => `${ref.scope}/${ref.key}`;
+
+  /** Spec §4.1: shared or per-environment, never both. Checked inside the writer's transaction. */
+  const checkMode = (ref: SecretRef, environment: string): void => {
+    const existing = rowsOf(ref);
+    if (existing.length === 0) return;
+    const shared = existing.includes(SHARED);
+    if (environment === SHARED && !shared) {
+      throw new KeyModeError(
+        `${label(ref)} has a value per environment, so it has no single value to set. Set one environment's value with --env, or replace them all with --shared.`,
+        "per-environment",
+      );
+    }
+    if (environment !== SHARED && shared) {
+      throw new KeyModeError(
+        `${label(ref)} has one value for every environment. Give it a value per environment first.`,
+        "shared",
+      );
+    }
+  };
+
+  const writeSecret = (ref: SecretRef, value: string, environment: string = SHARED): void => {
     const { ciphertext, nonce } = encrypt(value, dataKey);
     const ts = now();
     db.query(
       `INSERT INTO secrets (scope, key, value_ciphertext, nonce, environment, created_at, updated_at)
-       VALUES ($scope, $key, $ct, $nonce, NULL, $ts, $ts)
-       ON CONFLICT(scope, key) DO UPDATE SET
+       VALUES ($scope, $key, $ct, $nonce, $env, $ts, $ts)
+       ON CONFLICT(scope, key, environment) DO UPDATE SET
          value_ciphertext = excluded.value_ciphertext,
          nonce            = excluded.nonce,
          updated_at       = excluded.updated_at`,
-    ).run({ $scope: ref.scope, $key: ref.key, $ct: ciphertext, $nonce: nonce, $ts: ts });
+    ).run({ $scope: ref.scope, $key: ref.key, $ct: ciphertext, $nonce: nonce, $env: environment, $ts: ts });
   };
 
-  const deleteSecret = (ref: SecretRef): boolean =>
-    db.query("DELETE FROM secrets WHERE scope = $scope AND key = $key").run({ $scope: ref.scope, $key: ref.key })
-      .changes > 0;
+  /** Every value of the key, or only the one in `environment`. */
+  const deleteSecret = (ref: SecretRef, environment?: string): boolean =>
+    environment === undefined
+      ? db.query("DELETE FROM secrets WHERE scope = $scope AND key = $key").run({ $scope: ref.scope, $key: ref.key })
+          .changes > 0
+      : db
+          .query("DELETE FROM secrets WHERE scope = $scope AND key = $key AND environment = $env")
+          .run({ $scope: ref.scope, $key: ref.key, $env: environment }).changes > 0;
+
+  const updatedAt = (ref: SecretRef, environment: string): number =>
+    db
+      .query<{ updated_at: number }, { $scope: string; $key: string; $env: string }>(
+        "SELECT updated_at FROM secrets WHERE scope = $scope AND key = $key AND environment = $env",
+      )
+      .get({ $scope: ref.scope, $key: ref.key, $env: environment })?.updated_at ?? 0;
+
+  const readValue = (ref: SecretRef, environment: string): string | null => {
+    const row = db
+      .query<{ value_ciphertext: Uint8Array; nonce: Uint8Array }, { $scope: string; $key: string; $env: string }>(
+        "SELECT value_ciphertext, nonce FROM secrets WHERE scope = $scope AND key = $key AND environment = $env",
+      )
+      .get({ $scope: ref.scope, $key: ref.key, $env: environment });
+    if (!row) return null;
+    return decrypt({ ciphertext: Buffer.from(row.value_ciphertext), nonce: Buffer.from(row.nonce) }, dataKey);
+  };
+
+  type SummaryRow = { scope: string; key: string; updated_at: number; envs: string };
+  const toSummary = (r: SummaryRow): SecretSummary => {
+    const envs = (JSON.parse(r.envs) as string[]).sort();
+    return {
+      scope: r.scope,
+      key: r.key,
+      updatedAt: r.updated_at,
+      environments: envs.includes(SHARED) ? null : envs,
+    };
+  };
+  const SUMMARY_SELECT = `SELECT scope, key, MAX(updated_at) AS updated_at, json_group_array(environment) AS envs FROM secrets`;
+
+  const syncRefuses = (what: string): void => {
+    // Environments and machines spec §11: payload format 1 can't carry an
+    // environment, so a synced vault gets environments only with signed,
+    // sliced sync. Until then a per-environment value would be pushed as the
+    // key's only value, or not at all.
+    if (syncOn()) {
+      throw new Error(
+        `${what}: this vault syncs, and environments don't sync yet. They will in a later release. ` +
+          "Until then, use environments on a vault that doesn't sync.",
+      );
+    }
+  };
+
+  type RawProject = { name: string; root_path: string; package_name: string | null; created_at: number; environment: string | null };
+  const toProject = (r: RawProject): ProjectRecord => ({
+    name: r.name,
+    rootPath: r.root_path,
+    packageName: r.package_name,
+    createdAt: r.created_at,
+    environment: r.environment,
+  });
 
   type RawSyncRow = { scope: string; key: string; base_rev: number; dirty: number; change: number; conflict: string | Uint8Array | null };
   const toRow = (r: RawSyncRow): SyncRow => ({
@@ -372,56 +549,162 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     file: target,
     sync,
 
-    setSecret(ref: SecretRef, value: string): void {
+    setSecret(ref: SecretRef, value: string, environment: string = SHARED): void {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       db.transaction(() => {
-        writeSecret(ref, value);
+        if (environment !== SHARED) syncRefuses(`Can't set ${label(ref)} in ${environment}`);
+        checkMode(ref, environment);
+        writeSecret(ref, value, environment);
         touch(ref);
-        record("set", ref);
-      })();
+        record("set", ref, environment);
+      }).immediate();
     },
 
-    getSecret(ref: SecretRef): string | null {
-      const row = db
-        .query<{ value_ciphertext: Uint8Array; nonce: Uint8Array }, { $scope: string; $key: string }>(
-          "SELECT value_ciphertext, nonce FROM secrets WHERE scope = $scope AND key = $key",
-        )
-        .get({ $scope: ref.scope, $key: ref.key });
-      if (!row) return null;
+    getSecret(ref: SecretRef, environment: string = SHARED): string | null {
+      return readValue(ref, environment);
+    },
 
-      return decrypt(
-        { ciphertext: Buffer.from(row.value_ciphertext), nonce: Buffer.from(row.nonce) },
-        dataKey,
-      );
+    lookupSecret(ref: SecretRef, environment: string | null): Lookup {
+      const envs = rowsOf(ref);
+      if (envs.length === 0) return { found: false, reason: "missing" };
+      if (envs.includes(SHARED)) {
+        return { found: true, value: readValue(ref, SHARED)!, environment: SHARED, updatedAt: updatedAt(ref, SHARED) };
+      }
+      if (environment !== null && envs.includes(environment)) {
+        return { found: true, value: readValue(ref, environment)!, environment, updatedAt: updatedAt(ref, environment) };
+      }
+      return { found: false, reason: "no-value-here", environment, environments: envs.sort() };
     },
 
     listSecrets(scope?: string): SecretSummary[] {
       const rows = scope
         ? db
-            .query<{ scope: string; key: string; updated_at: number }, { $scope: string }>(
-              "SELECT scope, key, updated_at FROM secrets WHERE scope = $scope ORDER BY key",
-            )
+            .query<SummaryRow, { $scope: string }>(`${SUMMARY_SELECT} WHERE scope = $scope GROUP BY scope, key ORDER BY key`)
             .all({ $scope: scope })
-        : db
-            .query<{ scope: string; key: string; updated_at: number }, []>(
-              "SELECT scope, key, updated_at FROM secrets ORDER BY scope, key",
-            )
-            .all();
-
-      return rows.map((r) => ({ scope: r.scope, key: r.key, updatedAt: r.updated_at }));
+        : db.query<SummaryRow, []>(`${SUMMARY_SELECT} GROUP BY scope, key ORDER BY scope, key`).all();
+      return rows.map(toSummary);
     },
 
-    removeSecret(ref: SecretRef): boolean {
+    describeSecret(ref: SecretRef): SecretSummary | null {
+      const row = db
+        .query<SummaryRow, { $scope: string; $key: string }>(
+          `${SUMMARY_SELECT} WHERE scope = $scope AND key = $key GROUP BY scope, key`,
+        )
+        .get({ $scope: ref.scope, $key: ref.key });
+      return row ? toSummary(row) : null;
+    },
+
+    removeSecret(ref: SecretRef, environment?: string): boolean {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       return db.transaction(() => {
-        const removed = deleteSecret(ref);
+        const removed = deleteSecret(ref, environment);
         // A removal syncs as a deletion; removing nothing changes nothing.
         if (removed) {
           touch(ref);
-          record("remove", ref);
+          record("remove", ref, environment ?? null);
         }
         return removed;
+      }).immediate();
+    },
+
+    makePerEnvironment(ref: SecretRef, environments: string[]): void {
+      actor.chain(); // spawns ps on first use: never while holding the write lock
+      db.transaction(() => {
+        syncRefuses(`Can't give ${label(ref)} a value per environment`);
+        const value = readValue(ref, SHARED);
+        if (value === null) throw new Error(`${label(ref)} has no shared value to copy.`);
+        deleteSecret(ref, SHARED);
+        record("remove", ref, null);
+        for (const environment of environments) {
+          writeSecret(ref, value, environment);
+          record("set", ref, environment);
+        }
+      }).immediate();
+    },
+
+    makeShared(ref: SecretRef, value: string, keep?: (replaced: EnvironmentValue[]) => void): void {
+      actor.chain(); // spawns ps on first use: never while holding the write lock
+      db.transaction(() => {
+        const replaced = rowsOf(ref)
+          .filter((environment) => environment !== SHARED)
+          .sort()
+          .map((environment) => ({ ...ref, environment, value: readValue(ref, environment)! }));
+        if (replaced.length > 0) keep?.(replaced);
+        for (const environment of rowsOf(ref)) {
+          if (environment === SHARED) continue;
+          deleteSecret(ref, environment);
+          record("remove", ref, environment);
+        }
+        writeSecret(ref, value, SHARED);
+        touch(ref);
+        record("set", ref, null);
+      }).immediate();
+    },
+
+    listEnvironments(): string[] {
+      return db
+        .query<{ name: string }, []>("SELECT name FROM environments ORDER BY name")
+        .all()
+        .map((r) => r.name);
+    },
+
+    addEnvironment(name: string): void {
+      db.transaction(() => {
+        syncRefuses(`Can't add ${name}`);
+        db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({
+          $name: name,
+          $ts: now(),
+        });
+      }).immediate();
+    },
+
+    removeEnvironment(name: string, options: { keep?: (removed: EnvironmentValue[]) => void; onlyIfEmpty?: boolean } = {}): string[] {
+      actor.chain(); // spawns ps on first use: never while holding the write lock
+      return db.transaction(() => {
+        const rows = db
+          .query<{ scope: string; key: string }, { $env: string }>(
+            "SELECT scope, key FROM secrets WHERE environment = $env ORDER BY scope, key",
+          )
+          .all({ $env: name });
+        if (options.onlyIfEmpty && rows.length > 0) throw new EnvironmentNotEmptyError(rows.map((r) => `${r.scope}/${r.key}`));
+        if (rows.length > 0) {
+          options.keep?.(rows.map((r) => ({ scope: r.scope, key: r.key, environment: name, value: readValue(r, name)! })));
+        }
+        for (const row of rows) {
+          deleteSecret(row, name);
+          record("remove", row, name);
+        }
+        db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
+        db.query("UPDATE projects SET environment = NULL WHERE environment = $name").run({ $name: name });
+        return rows.map((r) => `${r.scope}/${r.key}`);
+      }).immediate();
+    },
+
+    renameEnvironment(from: string, to: string): void {
+      db.transaction(() => {
+        db.query("UPDATE environments SET name = $to WHERE name = $from").run({ $from: from, $to: to });
+        db.query("UPDATE secrets SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
+        db.query("UPDATE projects SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
       })();
+    },
+
+    setCheckoutEnvironment(rootPath: string, environment: string | null): boolean {
+      return (
+        db
+          .query("UPDATE projects SET environment = $env WHERE root_path = $root")
+          .run({ $env: environment, $root: rootPath }).changes > 0
+      );
+    },
+
+    checkoutFor(dir: string): ProjectRecord | null {
+      const r = db
+        .query<RawProject, { $dir: string }>(
+          `SELECT name, root_path, package_name, created_at, environment FROM projects
+           WHERE $dir = root_path OR substr($dir, 1, length(root_path) + 1) = root_path || '/'
+           ORDER BY length(root_path) DESC LIMIT 1`,
+        )
+        .get({ $dir: dir });
+      return r ? toProject(r) : null;
     },
 
     registerProject(name: string, rootPath: string, packageName: string | null = null): void {
@@ -438,11 +721,11 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
 
     listProjects(): ProjectRecord[] {
       return db
-        .query<{ name: string; root_path: string; package_name: string | null; created_at: number }, []>(
-          "SELECT name, root_path, package_name, created_at FROM projects ORDER BY name, root_path",
+        .query<RawProject, []>(
+          "SELECT name, root_path, package_name, created_at, environment FROM projects ORDER BY name, root_path",
         )
         .all()
-        .map((r) => ({ name: r.name, rootPath: r.root_path, packageName: r.package_name, createdAt: r.created_at }));
+        .map(toProject);
     },
 
     appendAudit: insertAudit,
@@ -465,10 +748,11 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
             chain: string | null;
             project_name: string | null;
             project_root: string | null;
+            environment: string | null;
           },
           Record<string, string | number>
         >(
-          `SELECT a.id, a.ts, a.event, a.scope, a.key, a.pid, a.process_name, a.chain,
+          `SELECT a.id, a.ts, a.event, a.scope, a.key, a.pid, a.process_name, a.chain, a.environment,
                   p.name AS project_name, p.root_path AS project_root
            FROM audit_log a LEFT JOIN projects p ON p.id = a.project_id
            ${where} ORDER BY a.id DESC LIMIT $limit`,
@@ -484,6 +768,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
           processName: r.process_name,
           chain: r.chain === null ? null : (JSON.parse(r.chain) as string[]),
           project: r.project_name === null ? null : { name: r.project_name, rootPath: r.project_root! },
+          environment: r.environment,
         }));
     },
 

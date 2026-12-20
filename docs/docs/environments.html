@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Environments · Kerstel</title>
+<meta name="description" content="Give a key a different value in dev, staging and prod. Where the code runs picks the value, and a missing one is an error, never a fallback.">
+<link rel="canonical" href="https://kerstel.dev/docs/environments">
+<meta property="og:title" content="Environments · Kerstel">
+<meta property="og:description" content="Give a key a different value in dev, staging and prod. Where the code runs picks the value, and a missing one is an error, never a fallback.">
+<meta property="og:url" content="https://kerstel.dev/docs/environments">
+<meta property="og:image" content="https://kerstel.dev/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Kerstel: local-first secrets for Node and Bun. No account, no cloud, no telemetry.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://kerstel.dev/og.jpg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="/"><img src="/icon-light.png" alt="" width="28" height="28">Kerstel</a>
+<nav class="site-nav" aria-label="Site">
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/security">Security</a>
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+</nav>
+</div>
+</header>
+<nav class="docs-nav" aria-label="Docs"><ul><li><a href="/docs/getting-started">Getting started</a></li><li><a href="/docs/cli">CLI reference</a></li><li><a href="/docs/how-it-works">How resolution works</a></li><li><a href="/docs/teams">Working with a team</a></li><li><a href="/docs/sync">Sync</a></li><li><a href="/docs/deploying">Deploying</a></li><li><a href="/docs/coding-agents">Coding agents</a></li><li><a href="/docs/environments" aria-current="page">Environments</a></li></ul></nav>
+<main class="wrap">
+<h1>Environments</h1>
+<p class="lede">One <code>.env</code> full of references, and a different <code>DATABASE_URL</code> in dev, staging and prod. Your <code>.env</code> doesn't change. Where the code runs picks the value.</p><h2>Add environments</h2>
+<pre><code class="language-bash">kerstel env add staging prod
+</code></pre>
+<p>The first environment you add also adds <code>dev</code>, which your devices use unless you pick another. <code>kerstel env</code> lists them and shows which one the current folder uses. Names are lowercase letters, digits and <code>-</code>.</p>
+<h2>Shared keys and per-environment keys</h2>
+<p>A key has either <strong>one value for every environment</strong> or <strong>a value per environment</strong>, never both. Every key starts with one value, so adding environments changes nothing until you give a key its own values:</p>
+<pre><code class="language-bash">printf %s &quot;$PROD_DATABASE_URL&quot; | kerstel set my-app/DATABASE_URL --env prod --per-env
+</code></pre>
+<p><code>--per-env</code> turns a key with one value into a key with a value per environment. The old value stays the value in every other environment, and <code>prod</code> gets the new one. After that, set each environment&#39;s value with <code>--env</code>:</p>
+<pre><code class="language-bash">printf %s &quot;$STAGING_DATABASE_URL&quot; | kerstel set my-app/DATABASE_URL --env staging
+</code></pre>
+<p>To give a key one value for every environment again, use <code>--shared</code>. It replaces every per-environment value with the one you pipe in, and keeps the old ones in an encrypted backup.</p>
+<pre><code class="language-bash">printf %s &quot;$DATABASE_URL&quot; | kerstel set my-app/DATABASE_URL --shared
+</code></pre>
+<p><code>kerstel ls</code> shows a column per environment: <code>shared</code> for a key with one value, <code>·</code> where a key has a value, and <code>missing</code> where it doesn&#39;t. It never prints a value. <code>kerstel ls --env prod</code> shows one environment.</p>
+<p><strong>A missing value is an error.</strong> Code in <code>staging</code> that reads a key with no <code>staging</code> value fails, and the message names the key, the environment and the command to set it. It never falls back to the dev value or any other.</p>
+<h2>Which environment code runs in</h2>
+<p>References never name an environment: <code>DATABASE_URL=ks:my-app</code> reads whichever value the code&#39;s environment has. Kerstel picks the environment in this order:</p>
+<ol>
+<li><code>--env &lt;name&gt;</code> on <code>run</code>, <code>exec</code>, <code>resolve</code>, <code>get</code> or <code>ui</code>, for that one command.</li>
+<li>The environment of the <code>kerstel run</code> or <code>kerstel exec</code> that started the process. <code>kerstel run --env staging -- npm run dev</code> keeps every wired script inside it in <code>staging</code>.</li>
+<li><code>KERSTEL_ENV</code> in your shell.</li>
+<li><code>kerstel env use &lt;name&gt;</code>, run inside a project, which picks the environment for that checkout. <code>kerstel env use --reset</code> clears it.</li>
+<li><code>dev</code>.</li>
+</ol>
+<p>Kerstel never reads <code>NODE_ENV</code>. <code>NODE_ENV=production next build</code> on your laptop is a local build, not a request for prod values.</p>
+<p><strong>A project&#39;s files can&#39;t pick the environment.</strong> A cloned repository&#39;s <code>.env</code> is untrusted. Kerstel already ignores any <code>KERSTEL_*</code> setting that a project&#39;s env file names, <code>KERSTEL_ENV</code> included. <code>kerstel exec</code> passes the environment to the app as a value only your machine can make, so an env file that tries to set it gets an error, not prod values.</p>
+<h2>Removing and renaming</h2>
+<pre><code class="language-bash">kerstel env rename production prod
+kerstel env rm staging            # refuses while a key has a value in staging
+kerstel env rm staging --force    # removes them; they&#39;re kept in an encrypted backup
+kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment&#39;s value
+</code></pre>
+<h2>What doesn&#39;t work with environments yet</h2>
+<ul>
+<li><strong>Sync.</strong> Environments don&#39;t sync between your devices yet. A vault that syncs refuses <code>kerstel env add</code>, and <code>kerstel sync setup</code> and <code>sync join</code> refuse a vault with environments. They will sync in a later release.</li>
+<li><strong><code>init</code>.</strong> It still merges <code>.env.production</code>, <code>.env.staging</code> and similar files into one value per key. Reading each file into its own environment comes next.</li>
+<li><strong><code>move</code>.</strong> <code>kerstel move</code> skips a key with a value per environment, and says so.</li>
+</ul>
+<p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
+
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<span>Kerstel · MIT License</span>
+<nav aria-label="Footer">
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+<a href="/security">Security</a>
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/changelog">Changelog</a>
+<a href="/roadmap">Roadmap</a>
+<a href="https://github.com/alilibx/kerstel/blob/main/LICENSE">License</a>
+</nav>
+</div>
+</footer>
+<script src="/hero.js" defer></script>
+</body>
+</html>

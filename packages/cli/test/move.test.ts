@@ -394,3 +394,18 @@ test("a scope the files themselves reference is not a collision, even when anoth
   const { code } = await run(root, ["K", "--to", "plaintext", "--yes"], null);
   expect(code).toBe(0);
 });
+
+test("a destination with a value per environment refuses that key and moves the rest", async () => {
+  const root = makeProject({ ".env": `STRIPE_KEY=${SECRET}\nDATABASE_URL=plain-db\n` });
+  await withVault((v) => {
+    v.setSecret({ scope: "global", key: "DATABASE_URL" }, "dev-db", "dev");
+    v.setSecret({ scope: "global", key: "DATABASE_URL" }, "prod-db", "prod");
+  });
+  const { code, out } = await run(root, ["STRIPE_KEY", "DATABASE_URL", "--to", "global", "--yes"], null);
+
+  expect(code).toBe(0);
+  expect(readFileSync(join(root, ".env"), "utf8")).toBe("STRIPE_KEY=ks:global\nDATABASE_URL=plain-db\n");
+  expect(await withVault((v) => v.getSecret({ scope: "global", key: "STRIPE_KEY" }))).toBe(SECRET);
+  expect(await withVault((v) => v.getSecret({ scope: "global", key: "DATABASE_URL" }, "prod"))).toBe("prod-db");
+  expect(out).not.toContain(SECRET);
+});

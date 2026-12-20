@@ -18,6 +18,8 @@ const MANAGED = [
   "KERSTEL_TOKEN_FILE",
   "KERSTEL_IDLE_MS",
   "KERSTEL_RELEASES_URL",
+  "KERSTEL_ENV",
+  "KERSTEL_ENV_TICKET",
 ] as const;
 
 const snapshot = new Map<string, string | undefined>(
@@ -54,6 +56,9 @@ export function isolateEnv(options: IsolateOptions = {}): string {
   // systemd timer, or writes the real clipboard, however it was started.
   process.env.KERSTEL_TEST_NO_SYNC_TIMER = "1";
   process.env.KERSTEL_TEST_NO_CLIPBOARD = "1";
+  // A developer's own shell may pick an environment; tests start from none.
+  delete process.env.KERSTEL_ENV;
+  delete process.env.KERSTEL_ENV_TICKET;
   return dir;
 }
 

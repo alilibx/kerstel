@@ -60,12 +60,16 @@ export interface BackupVaultValue {
   scope: string;
   key: string;
   value: string;
+  /** The value's environment, for a per-environment value. Absent for a shared one. */
+  environment?: string;
 }
 
 /** The manifest's record of one saved vault value. No value, like BackupFileEntry. */
 export interface BackupVaultEntry {
   scope: string;
   key: string;
+  /** As in BackupVaultValue. */
+  environment?: string;
   bytes: number;
   sha256: string;
 }
@@ -141,6 +145,7 @@ export function createBackup(options: {
       vaultEntries = options.vault.map((entry) => ({
         scope: entry.scope,
         key: entry.key,
+        ...(entry.environment ? { environment: entry.environment } : {}),
         bytes: Buffer.byteLength(entry.value),
         sha256: digest(entry.value),
       }));

@@ -58,7 +58,12 @@ export function sortSecrets(rows: SecretRow[]): SecretRow[] {
   );
 }
 
-export function vaultData(vault: Vault): UiData {
+/**
+ * `environment` is the one `ks ui` opened in (environments and machines spec
+ * §4.2): a key with a value per environment reveals and stores that
+ * environment's value. Null for a vault with no environments.
+ */
+export function vaultData(vault: Vault, environment: string | null = null): UiData {
   return {
     load() {
       const summaries = vault.listSecrets();
@@ -85,16 +90,20 @@ export function vaultData(vault: Vault): UiData {
       };
     },
     reveal(ref) {
-      if (vault.getSecret(ref) === null) return null;
+      if (!vault.lookupSecret(ref, environment).found) return null;
       // Written before the value is read for display, as `get --reveal` does:
       // a reveal that is not recorded is one the audit log denies happened.
-      vault.record("reveal", ref);
-      return vault.getSecret(ref);
+      vault.record("reveal", ref, environment);
+      const found = vault.lookupSecret(ref, environment);
+      return found.found ? found.value : null;
     },
     store(ref, value, replace) {
       // By name, without decrypting anything.
-      if (!replace && vault.listSecrets(ref.scope).some((s) => s.key === ref.key)) return false;
-      vault.setSecret(ref, value);
+      const current = vault.describeSecret(ref);
+      if (!replace && current) return false;
+      // A key with a value per environment gets this environment's value.
+      if (current?.environments && environment !== null) vault.setSecret(ref, value, environment);
+      else vault.setSecret(ref, value);
       return true;
     },
     remove(ref) {
