@@ -39,6 +39,9 @@
      * @param {(pane: Pane) => void} [o.onFocus]
      * @param {(e: KeyboardEvent, pane: Pane) => boolean} o.onKey  true when the key belongs to the app
      * @param {(text: string, kind?: string) => void} o.toast
+     * @param {(e: MouseEvent, target: string, pane: Pane) => void} o.onLink  a link was clicked
+     * @param {(e: MouseEvent, target: string, shown: string) => void} o.onLinkHover
+     * @param {() => void} o.onLinkLeave
      */
     constructor(o) {
       this.o = o;
@@ -73,12 +76,25 @@
         macOptionIsMeta: true,
         allowTransparency: true,
         theme: THEME,
+        // OSC 8 hyperlinks. Only http, https and file links are opened, by Rust.
+        linkHandler: {
+          allowNonHttpProtocols: true,
+          activate: (e, uri) => o.onLink(e, uri, this),
+          hover: (e, uri, range) => o.onLinkHover(e, uri, this.textIn(range)),
+          leave: () => o.onLinkLeave(),
+        },
       }));
       this.fitAddon = new FitAddon.FitAddon();
       term.loadAddon(this.fitAddon);
       this.search = new SearchAddon.SearchAddon({ highlightLimit: 2000 });
       term.loadAddon(this.search);
       this.search.onDidChangeResults((r) => o.onFindResults?.(this, r));
+      term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => o.onLink(e, uri, this), {
+        hover: (e, uri) => o.onLinkHover(e, uri, uri),
+        leave: () => o.onLinkLeave(),
+      }));
+      this.pathCache = new Map(); // "folder\0word" -> { ok, at }
+      term.registerLinkProvider({ provideLinks: (y, done) => this.pathLinks(y, done) });
       term.open(this.inner);
       term.textarea?.addEventListener("focus", () => o.onFocus?.(this));
       term.attachCustomKeyEventHandler((e) => !o.onKey(e, this));
@@ -195,6 +211,73 @@
       if (this.cwd !== path || this.disposed) return; // moved on meanwhile
       this.branch = branch || null;
       this.o.onChange(this);
+    }
+
+    // ---------- file paths ----------
+    /**
+     * Links for the words on buffer line `y` (1-based) that are files or folders
+     * that exist. Rows that wrap are read as one line, so a long path that runs
+     * onto the next row is still one path.
+     */
+    async pathLinks(y, done) {
+      const buf = this.term.buffer.active;
+      if (!buf.getLine(y - 1) || this.disposed) return done(undefined);
+      let first = y - 1;
+      while (first > 0 && y - 1 - first < 20 && buf.getLine(first)?.isWrapped) first--;
+      let last = y - 1;
+      while (last - first < 40 && buf.getLine(last + 1)?.isWrapped) last++;
+      // The joined text, and the cell each character sits in (wide characters take two).
+      let text = "";
+      const cells = [];
+      for (let row = first; row <= last; row++) {
+        const line = buf.getLine(row);
+        for (let x = 0; x < line.length; x++) {
+          const cell = line.getCell(x);
+          if (!cell || cell.getWidth() === 0) continue;
+          const chars = cell.getChars() || " ";
+          for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: row + 1 });
+          text += chars;
+        }
+      }
+      // Only the words that touch line y.
+      const found = KTPaths.candidates(text).filter((c) => cells[c.start].y <= y && cells[c.end - 1].y >= y);
+      if (!found.length) return done(undefined);
+      const cwd = this.cwd;
+      const key = (w) => cwd + "\0" + w;
+      const fresh = (w) => performance.now() - (this.pathCache.get(key(w))?.at ?? -1e9) < 5000;
+      const unknown = found.filter((c) => !fresh(c.text));
+      // One question to Rust at a time: a slow disk must not pile them up.
+      if (unknown.length && !this.pathAsking) {
+        this.pathAsking = true;
+        let ok = [];
+        try { ok = await invoke("paths_exist", { cwd, candidates: unknown.map((c) => c.text) }); } catch {}
+        this.pathAsking = false;
+        const at = performance.now();
+        unknown.forEach((c, i) => this.pathCache.set(key(c.text), { ok: !!ok[i], at }));
+        if (this.pathCache.size > 2000) this.pathCache.clear();
+      }
+      const links = found
+        .filter((c) => fresh(c.text) && this.pathCache.get(key(c.text)).ok)
+        .map((c) => ({
+          range: { start: cells[c.start], end: cells[c.end - 1] },
+          text: c.text,
+          activate: (e, t) => this.o.onLink(e, t, this),
+          hover: (e, t) => this.o.onLinkHover(e, t, t),
+          leave: () => this.o.onLinkLeave(),
+        }));
+      done(links.length ? links : undefined);
+    }
+
+    /** The text the terminal shows in a range (1-based, end inclusive). */
+    textIn(range) {
+      const b = this.term.buffer.active;
+      let s = "";
+      for (let y = range.start.y; y <= range.end.y; y++) {
+        const line = b.getLine(y - 1);
+        if (!line) break;
+        s += line.translateToString(true, y === range.start.y ? range.start.x - 1 : 0, y === range.end.y ? range.end.x : line.length);
+      }
+      return s;
     }
 
     // ---------- the shell ----------

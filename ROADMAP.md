@@ -72,7 +72,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [x] More than one window, and the app's own menus on macOS ([#146](https://github.com/alilibx/kerstel/issues/146))
 - [x] Split panes, with focus, resize and zoom from the keyboard ([#147](https://github.com/alilibx/kerstel/issues/147))
 - [x] Find in scrollback ([#148](https://github.com/alilibx/kerstel/issues/148))
-- [ ] Clickable links and file paths ([#149](https://github.com/alilibx/kerstel/issues/149))
+- [x] Clickable links and file paths ([#149](https://github.com/alilibx/kerstel/issues/149))
 - [ ] Jump between commands, and copy a command's output ([#150](https://github.com/alilibx/kerstel/issues/150))
 - [ ] Ask before closing a tab, pane or window while a program is running ([#151](https://github.com/alilibx/kerstel/issues/151))
 - [ ] A notification when a long command finishes while you're looking elsewhere ([#152](https://github.com/alilibx/kerstel/issues/152))

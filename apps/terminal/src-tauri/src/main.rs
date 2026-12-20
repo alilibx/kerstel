@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod kerstel;
+mod links;
 mod pty;
 
 use std::path::{Path, PathBuf};
@@ -153,6 +154,7 @@ fn main() {
         builder
     };
     builder
+        .plugin(tauri_plugin_opener::init())
         .manage(pty::Sessions::default())
         // A closed window's shells end with it.
         .on_window_event(|window, event| {
@@ -174,6 +176,8 @@ fn main() {
             kerstel::kerstel_info,
             kerstel::kerstel_install,
             kerstel::kerstel_run,
+            links::open_link,
+            links::paths_exist,
         ])
         .run(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start");

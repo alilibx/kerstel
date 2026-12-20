@@ -73,9 +73,17 @@ Branch `feat/terminal-tabs`.
   - A bad regular expression shows "Bad pattern" in place of the count.
   - On macOS, the Edit menu gains Find…, Find Next and Find Previous.
 - **Links (#149):**
-  - vendor `@xterm/addon-web-links`;
-  - add `tauri-plugin-opener` with a scope of `http`, `https` and paths;
-  - a link provider that checks paths through a Rust `paths_exist` command.
+  - Vendor `@xterm/addon-web-links` 0.11.0 for URLs, including ones that wrap. OSC 8 links go through xterm's own `linkHandler`, with `allowNonHttpProtocols` so `file://` links reach Rust.
+  - `ui/paths.js` picks the words in a line that could be paths, tested with `bun test`. Each pane registers a link provider, which reads rows that wrap as one line. It asks the Rust `paths_exist` command which words exist, with one question in flight per pane, and caches the answers for 5 seconds. It maps characters to cells so wide characters line up.
+  - `src/links.rs` resolves a target:
+    - `http` and `https` URLs pass;
+    - a `file://` URL's path must exist;
+    - a path is taken as written or without a `:line:col`, relative to the pane's folder or `~`;
+    - every other scheme is refused.
+  - `open_link` opens through `tauri-plugin-opener`'s Rust API, so the capability grants the webview nothing. Both commands are async and do their file checks with `spawn_blocking`, so a stalled network mount can't freeze the window.
+  - Paths are canonicalized, so the choice between opening and revealing goes by a symlink's target.
+  - A file that runs something (an app, a script or launcher by its extension, or the executable bit) is revealed in its folder, not opened.
+  - The app checks the modifier (⌘ on macOS, Ctrl on Linux) before asking Rust. After 450 ms of hovering, a tooltip shows the hint, plus the target when an OSC 8 link's text differs from it.
 - **Blocks (#150):** keep per-pane arrays of prompt and output-start markers from OSC 133 A and C, and read lines through `buffer.getLine`.
 - **Close prompt (#151):** `pty_foreground(id) -> Option<String>` through `process_group_leader()`, compared with the child's pid. The name comes from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`).
 - **Notifications (#152):** `tauri-plugin-notification`. The first notification asks for permission.
