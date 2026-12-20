@@ -1,0 +1,69 @@
+# Plan: Kerstel Terminal tabs, splits and windows (0.7.0)
+
+Spec: `docs/superpowers/specs/2026-12-20-terminal-sessions-design.md`. One PR per row of the spec's §12, in that order. This plan fixes the decisions for the first two PRs in detail and sketches the rest; each later PR adds its own section here before it starts.
+
+## PR 1. Reliability fixes (#142, #143, #144)
+
+Branch `fix/terminal-pty-reliability`. No visible feature, so it ships under `Fixed` in the changelog.
+
+**Rust, `src-tauri/src/pty.rs`:**
+
+1. **Writer thread.** `Session` drops `writer` and holds `input: std::sync::mpsc::Sender<Vec<u8>>`. `pty_spawn` starts a thread that owns the writer and runs `for bytes in rx { write_all; flush }`, stopping at the first error or when the sender is dropped. `pty_write` takes the lock just long enough to clone the sender, then sends. A full PTY buffer now blocks only that session's writer thread.
+2. **Exit by waiting on the child.** `Session` holds `killer: Box<dyn ChildKiller>` (from `child.clone_killer()`), and the child itself moves into a waiter thread. Both the reader and the waiter send into one internal channel (`Out::Data`, `Out::Eof`, `Out::Exited(code)`), which a forwarder thread drains:
+   - it forwards each `Data` to the Tauri `Channel` as now;
+   - when the shell exits, it keeps forwarding for up to 300 ms, until `Eof` or until the reader goes quiet, so the shell's last output still shows;
+   - it then removes the session and sends `Exit { code }` exactly once.
+
+   A disowned job that keeps the PTY open no longer hides the exit; its reader thread ends when that job closes the PTY.
+3. **Integration files once.** `integration_dir` caches its result in a `OnceLock`, so the files are written by the first spawn only and never rewritten while another shell reads them.
+4. **`pty_kill`** removes the session and calls `killer.kill()`.
+5. **Tests**, with real PTYs running `/bin/sh`. These need a test seam: `spawn_session(cmd, size) -> (id, Receiver<PtyEvent>)` without an `AppHandle`, which `pty_spawn` wraps.
+   - A write larger than the PTY buffer to a program that doesn't read returns at once.
+   - `sh -c 'sleep 30 & exit 3'` reports exit code 3 within a second.
+   - Output written just before exit arrives before `Exit`.
+
+**UI, `ui/app.js`:**
+
+1. On `exit`: clear `running`, and send the queued listeners nothing.
+2. On restart: also reset `lastDivider`.
+3. `clearScreen` sends `\x0c` only while a shell runs (`session != null && !exited`).
+4. After `pty_spawn` resolves, compare the size passed with `term.cols`/`term.rows`, and send `pty_resize` if they differ.
+
+**Shell, `src-tauri/shell/kerstel.bash`:**
+
+1. **Chain the DEBUG trap.** Read an existing trap with `trap -p DEBUG` and keep its command. Install `trap '<existing>'$'\n''_ks_preexec' DEBUG`, so bash-preexec runs first and sees its own `$_`.
+2. **Label unrecorded commands correctly.** In `_ks_precmd`, record the current history number. In `_ks_preexec`, when `history 1` still shows that number, the line wasn't recorded (`ignorespace`, `ignoredups` or `HISTIGNORE`), so label it with `$BASH_COMMAND` instead.
+3. **Tests:** a `bun test` in `apps/terminal/test/` runs `bash --rcfile kerstel.bash -i` under a pipe with a user `DEBUG` trap and checks both traps fire. It is skipped where bash is missing.
+
+## PR 2. Tabs (#145)
+
+Branch `feat/terminal-tabs`.
+
+1. **`ui/pane.js`**: `class Pane` holds everything in today's `app.js` lines 19–161 (terminal, fit, OSC handlers, block state, PTY, its folder and branch, its recent commands) and emits `cwd`, `title`, `commandDone` and `exit` events. `app.js` keeps the window-level parts: prefs, shortcuts, palette, toast, and `KT`.
+2. **`ui/tabs.js`**: the tab model, a plain array of `{ id, pane, name, autoTitle, activity }` plus `active`, with no DOM, so `bun test` can cover add, close, move and switch. Splits later replace `pane` with a layout tree.
+3. **DOM.** Each pane's host element lives in `.screen`, and only the active tab's pane is displayed. A pane fits when it is shown, and a hidden one never fits.
+4. **The bar.** `#tabs` renders inside `header.top` when there are two or more tabs; `.where` shows otherwise. Tabs are `<button>`s with `draggable`. Dragging uses HTML5 drag events and reorders through `tabs.move`. Double-click swaps the label for an `<input>`. The bar keeps `data-tauri-drag-region` on its empty space.
+5. **Shortcuts** move to a table keyed by `KeyboardEvent.code`, for both platforms, which drives the hints, the palette's chord labels, and dispatch. Linux keeps `Ctrl+Shift`, plus `Ctrl+PgUp`/`Ctrl+PgDn` and `Ctrl+Tab`.
+6. **OSC 0/2** titles are handled per pane: while a command runs, a program's title replaces the folder name, and it is cleared at the next prompt (OSC 133 A).
+7. **Closing the last tab** closes the window through `getCurrentWindow().close()`, which needs `core:window:allow-close`.
+8. **`KT`** gains `activePane()`. `runInTerminal`, `focusTerminal`, `refit` and `onCommandDone` go through it, so `kerstel.js` doesn't change.
+
+## Later PRs, in outline
+
+- **Windows (#146):**
+  - `new_window` command with `WebviewWindowBuilder`, labels `w-<n>`, and a capability glob;
+  - `Sessions` records each session's owner label and kills them on `WindowEvent::Destroyed`;
+  - the macOS `Menu` sends events to the focused window;
+  - `?cwd=` in the window URL.
+- **Splits (#147):** `ui/layout.js`, a pure split tree (split, close, focus by direction with rectangles, resize, zoom), with `bun test`. The DOM is nested flex boxes with drag handles.
+- **Find and links (#148, #149):**
+  - vendor `@xterm/addon-search` and `@xterm/addon-web-links`;
+  - add `tauri-plugin-opener` with a scope of `http`, `https` and paths;
+  - a link provider that checks paths through a Rust `paths_exist` command.
+- **Blocks (#150):** keep per-pane arrays of prompt and output-start markers from OSC 133 A and C, and read lines through `buffer.getLine`.
+- **Close prompt (#151):** `pty_foreground(id) -> Option<String>` through `process_group_leader()`, compared with the child's pid. The name comes from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`).
+- **Notifications (#152):** `tauri-plugin-notification`. The first notification asks for permission.
+- **Restore (#153):** `session.json` through Rust `session_load` and `session_save`, saved after a 2 s debounce.
+- **Drop (#154):** Tauri's `onDragDropEvent`, with POSIX single-quote escaping.
+- **Settings (#155):** `settings.json` through Rust, a `settings` event broadcast to every window, and the light theme in CSS variables.
+- **Quick terminal (#156):** `tauri-plugin-global-shortcut` and a `quick` window. It is off on Wayland, which is detected through `WAYLAND_DISPLAY`.
