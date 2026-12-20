@@ -2,7 +2,7 @@
 title: Environments
 description: Give a key a different value in dev, staging and prod. Where the code runs picks the value, and a missing one is an error, never a fallback.
 section: docs
-order: 7
+order: 8
 ---
 # Environments
 

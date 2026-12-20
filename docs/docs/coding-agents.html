@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Coding agents · Kerstel</title>
+<meta name="description" content="How to work with a coding agent in a project that uses Kerstel, so secret values stay out of its context and your transcripts.">
+<link rel="canonical" href="https://kerstel.dev/docs/coding-agents">
+<meta property="og:title" content="Coding agents · Kerstel">
+<meta property="og:description" content="How to work with a coding agent in a project that uses Kerstel, so secret values stay out of its context and your transcripts.">
+<meta property="og:url" content="https://kerstel.dev/docs/coding-agents">
+<meta property="og:image" content="https://kerstel.dev/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Kerstel: local-first secrets for Node and Bun. No account, no cloud, no telemetry.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://kerstel.dev/og.jpg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="/"><img src="/icon-light.png" alt="" width="28" height="28">Kerstel</a>
+<nav class="site-nav" aria-label="Site">
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/security">Security</a>
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+</nav>
+</div>
+</header>
+<nav class="docs-nav" aria-label="Docs"><ul><li><a href="/docs/getting-started">Getting started</a></li><li><a href="/docs/cli">CLI reference</a></li><li><a href="/docs/how-it-works">How resolution works</a></li><li><a href="/docs/teams">Working with a team</a></li><li><a href="/docs/sync">Sync</a></li><li><a href="/docs/deploying">Deploying</a></li><li><a href="/docs/coding-agents" aria-current="page">Coding agents</a></li><li><a href="/docs/environments">Environments</a></li></ul></nav>
+<main class="wrap">
+<h1>Coding agents</h1>
+<p class="lede">A coding agent in your terminal runs as you. Kerstel keeps your secrets out of the project's files. A few habits keep them out of the agent's context too.</p><h2>What an agent can reach</h2>
+<p>An agent such as Claude Code or Codex runs commands in your shell, with your permissions. Kerstel can&#39;t tell it apart from you. It can run any <code>kerstel</code> command you can, including <code>kerstel get --reveal</code>, and it can start your app and print <code>process.env</code>. Whatever it prints lands in its context and in the transcript of the session.</p>
+<p>Today, Kerstel&#39;s protection here is a record and some advice:</p>
+<ul>
+<li><strong>A record.</strong> <code>kerstel audit</code> lists every reveal, with the chain of programs that asked for it, such as <code>kerstel ← zsh ← claude</code>. If a reveal wasn&#39;t yours, rotate that key. See the <a href="/docs/cli">CLI reference</a>.</li>
+<li><strong>Advice.</strong> The note below tells an agent how to use Kerstel without seeing a value. An agent that follows it never needs to. One that ignores it still can.</li>
+</ul>
+<p>Approval dialogs that an agent can&#39;t answer, drawn by the OS and needing your fingerprint or password, are planned under &quot;access gating&quot; on the <a href="/roadmap">roadmap</a>. See the <a href="/security">security model</a> for what Kerstel does and doesn&#39;t protect against.</p>
+<h2>Tell your agents about Kerstel</h2>
+<p>Agents read instructions from a file in the repository: <code>AGENTS.md</code> for most of them, and <code>CLAUDE.md</code> for Claude Code. When a project has one of these files, <code>kerstel init</code> offers to add this note to it, in <code>AGENTS.md</code> when both exist:</p>
+<pre><code class="language-markdown">&lt;!-- kerstel:agent-notes:start --&gt;
+## Secrets: Kerstel
+
+This project keeps its secrets in Kerstel, a local vault. Its `.env` files hold references such as `DATABASE_URL=ks:web`, not values. Kerstel fills in the values when a command runs through it.
+
+- Run the project&#39;s scripts as usual (`npm run dev`, `bun run test`). They are wired through Kerstel and get their values. To give secrets to a command that isn&#39;t a script, run `kerstel exec -- &lt;command&gt;` for Node or Bun, or `kerstel run -- &lt;command&gt;` for anything else, from the folder that holds the `.env` file, since that is where Kerstel reads the references.
+- Never print a secret. Don&#39;t run `kerstel get --reveal` or `kerstel resolve`, and don&#39;t print `process.env` or a value the code reads: anything printed lands in your context and the transcript.
+- `kerstel ls` and `kerstel refs` list secrets by name, without values. `kerstel doctor` explains a setup problem, such as an app that receives `ks:web` instead of a value. Never fix one by writing the real value into a file.
+- If the project needs a new secret, don&#39;t ask for it in the chat. Ask the person to store it, in `kerstel ui` or by piping it to `kerstel set &lt;scope&gt;/&lt;KEY&gt;`. If your tool can collect a secret privately into a file, store it yourself with `kerstel set &lt;scope&gt;/&lt;KEY&gt; &lt; &lt;file&gt;`. Then add `KEY=ks:&lt;scope&gt;` to `.env`. The scope is the name after `ks:` on the other lines, or `global` for a key all your projects share.
+&lt;!-- kerstel:agent-notes:end --&gt;
+</code></pre>
+<ul>
+<li><strong>It&#39;s added once.</strong> The two marker lines let a later <code>kerstel init</code> find the note. If a newer Kerstel words it differently, <code>init</code> brings it up to date without asking.</li>
+<li><strong><code>--yes</code> adds it</strong> to a file that already exists, and never creates one. A project with neither file isn&#39;t asked. To add the note there, create <code>AGENTS.md</code> and run <code>kerstel init</code> again, or paste the note in yourself.</li>
+<li><strong><code>kerstel uninstall</code> takes it out</strong>, along with the rest of what <code>init</code> changed.</li>
+<li><strong>In a monorepo</strong> the note goes in the file at the root, since agents read it from there.</li>
+</ul>
+<h2>Giving an agent a new secret</h2>
+<p>Never paste a secret into the chat with an agent. The conversation is stored, and the value would be in the agent&#39;s context for the rest of the session. Store it in the vault yourself, and give the agent only the reference:</p>
+<ol>
+<li><p>Store the value, either in <code>kerstel ui</code> (<code>a</code> adds a secret and shows only dots as you type) or from the clipboard:</p>
+<pre><code class="language-bash">pbpaste | kerstel set web/STRIPE_SECRET_KEY      # macOS
+wl-paste | kerstel set web/STRIPE_SECRET_KEY     # Linux, Wayland
+</code></pre>
+</li>
+<li><p>Tell the agent to add <code>STRIPE_SECRET_KEY=ks:web</code> to <code>.env</code>. That line holds no secret, so the agent can write it.</p>
+</li>
+</ol>
+<p>Some agent apps can ask you for a secret in a private input that writes the value to a file the agent can use but never reads into its context. With one of those, the agent can store the value itself:</p>
+<pre><code class="language-bash">kerstel set web/STRIPE_SECRET_KEY &lt; &quot;$SECRET_FILE&quot;
+</code></pre>
+<h2>Tokens for the agent&#39;s own tools</h2>
+<p>The tools an agent uses need secrets too: a GitHub token for an MCP server, an API key for a CLI. Their config files usually hold those in plain text. Store each one in the shared <code>global</code> scope and start the tool through <code>kerstel run</code>, which fills in every reference in its environment before the tool starts:</p>
+<pre><code class="language-bash">pbpaste | kerstel set global/GITHUB_TOKEN
+</code></pre>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;github&quot;: {
+      &quot;command&quot;: &quot;kerstel&quot;,
+      &quot;args&quot;: [&quot;run&quot;, &quot;--&quot;, &quot;npx&quot;, &quot;-y&quot;, &quot;@modelcontextprotocol/server-github&quot;],
+      &quot;env&quot;: { &quot;GITHUB_PERSONAL_ACCESS_TOKEN&quot;: &quot;ks:global/GITHUB_TOKEN&quot; }
+    }
+  }
+}
+</code></pre>
+<p>The config file now holds a reference, so it is safe to commit or share. <code>kerstel run</code> passes the tool&#39;s input and output straight through, so a server that talks over stdio works as before. Each start is recorded in <code>kerstel audit</code> as a <code>run</code>.</p>
+
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<span>Kerstel · MIT License</span>
+<nav aria-label="Footer">
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+<a href="/security">Security</a>
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/changelog">Changelog</a>
+<a href="/roadmap">Roadmap</a>
+<a href="https://github.com/alilibx/kerstel/blob/main/LICENSE">License</a>
+</nav>
+</div>
+</footer>
+<script src="/hero.js" defer></script>
+</body>
+</html>

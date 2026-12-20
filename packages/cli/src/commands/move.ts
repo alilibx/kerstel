@@ -269,7 +269,20 @@ export async function runMove(options: MoveOptions, prompter: Prompter | null): 
         const choices = DESTINATION_CHOICES(scope).filter((choice) => choice.value !== row.place);
         to = await prompter!.select(`Move ${row.key} to:`, choices, choices[0]!.value);
       }
-      if (to !== row.place) requests.push({ row, to });
+      if (to === row.place) continue;
+      if (to !== "plaintext") {
+        // A destination that holds a value per environment can't take one
+        // value without replacing them all; refuse that row, not the batch.
+        const dest: SecretRef = { scope: to === "global" ? GLOBAL_SCOPE : scope, key: row.key };
+        if (vault.describeSecret(dest)?.environments) {
+          fail(
+            `${row.key}: ${refId(dest)} has a value per environment, and ${cliName()} move doesn't replace those. ` +
+              `Give it one value first with ${cliName()} set ${dest.scope}/${dest.key} --shared.`,
+          );
+          continue;
+        }
+      }
+      requests.push({ row, to });
     }
     if (requests.length === 0) {
       if (options.keys.length > 0) return 1;

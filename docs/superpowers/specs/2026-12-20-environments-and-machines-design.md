@@ -209,7 +209,7 @@ On the machine, `kerstel machine join <value>`, or `-` to read it from stdin.
 
 - The machine creates its vault (data key in the credential store, or the key file with its warning on a headless Linux server), generates device keys, and answers the pairing slot, sealed under the pairing secret as today.
 - The owner device that opened the slot completes it. It checks the machine's answer against the pairing secret (sync spec §7.1), seals the granted slice keys to the machine, writes and signs the new access list, and sends the pairing confirmation with the list's hash. There is no fingerprint question: the pairing secret already proves the answer came from whoever holds the value, so the value must travel privately (over SSH, or pasted once into a terminal).
-- If `machine add` is still waiting, it completes at once. Otherwise the next sync of any of your devices completes it, including the five-minute background pull. *(My call: a server is often set up after the laptop has moved on.)*
+- If `machine add` is still waiting, it completes at once. Otherwise the next sync of the device that ran `machine add` completes it, including the five-minute background pull. That device keeps the pending join in its own vault until then: the pairing ID, the pairing secret, the grants, the end time and `--no-reveal`, sealed with its data key like every value. Only it holds the secret, so only it can check the answer; the join expires with the pairing slot. *(My call: a server is often set up after the laptop has moved on.)*
 - The machine pulls its slices, sets up the background pull timer, and prints what it can read: `prod-1 can read myapp in prod (12 keys). Apps here use prod.`
 
 ### 8.3 Running on a machine
