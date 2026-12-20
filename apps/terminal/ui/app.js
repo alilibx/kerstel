@@ -617,6 +617,7 @@
     moveTabRight: () => moveTab(1),
     quit, // macOS: Quit in the app's menu
     notifyAfter: chooseNotifyAfter,
+    showFinished: () => finished?.(),
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -754,6 +755,7 @@
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
     ["Show or hide key hints", "hints"], ["Notify after long commands…", "notifyAfter"],
+    ["Show the command that finished", "showFinished", null, false, () => finished != null],
   ];
   const COMMON = [
     ["List files", "ls -la"], ["Git status", "git status"], ["Git log", "git log --oneline -20"],
@@ -792,7 +794,7 @@
     const panes = tabs.active?.layout.size ?? 0;
     const closes = panes > 1 ? "Close pane" : "Close tab";
     const acts = PALETTE_ACTIONS
-      .filter(([, , , needsPanes]) => !needsPanes || panes > 1)
+      .filter(([, , , needsPanes, when]) => (!needsPanes || panes > 1) && (!when || when()))
       .map(([label, action, fn]) => [action === "close" ? closes : action === "zoomPane" && tabs.active?.layout.zoomed ? "Unzoom pane" : label, action, fn])
       .filter(([l]) => match(l))
       .map(([label, action, fn]) => ({ label, code: CHORDS[action] || "", run: fn || (() => run(action, "palette")) }));
@@ -943,29 +945,44 @@
   // you're in show a message. Either one, clicked, brings back the pane.
   const NOTIFY_AFTER = [[10, "After 10 seconds"], [30, "After 30 seconds"], [60, "After 1 minute"], [0, "Never"]];
   const notifyAfter = () => readPrefs().notifyAfter ?? 10; // read fresh: another window may have changed it
-  const toldAbout = new Map(); // tag -> the pane, held weakly
+  // Each pane keeps one tag for as long as it lives, so a notification still
+  // finds its pane however many came after it.
+  const tagOf = new WeakMap(); // pane -> tag
+  const paneOf = new Map(); // tag -> the pane, held weakly
   let nextTag = 1;
+  function tagFor(pane) {
+    if (!tagOf.has(pane)) {
+      for (const [t, ref] of paneOf) if (!ref.deref()) paneOf.delete(t); // forget closed panes
+      tagOf.set(pane, nextTag);
+      paneOf.set(nextTag, new WeakRef(pane));
+      nextTag++;
+    }
+    return tagOf.get(pane);
+  }
+
+  /** True when `pane` is on screen: its tab in view, not hidden by another pane's zoom. */
+  function inView(pane) {
+    const tab = tabOf(pane);
+    return tab === tabs.active && (!tab.layout.zoomed || tab.layout.zoomed === pane);
+  }
 
   async function tellIfOutOfSight(pane, cmd, code, ms) {
-    if (!KTNotify.long(ms, notifyAfter())) return;
-    const tab = tabOf(pane);
-    if (!tab) return;
-    if (tab === tabs.active && (await appWindow.isFocused().catch(() => true))) return; // you saw it finish
-    const tag = nextTag++;
-    toldAbout.set(tag, new WeakRef(pane));
-    if (toldAbout.size > 50) toldAbout.delete(toldAbout.keys().next().value);
+    if (!KTNotify.long(ms, notifyAfter()) || !tabOf(pane)) return;
+    if (inView(pane) && (await appWindow.isFocused().catch(() => true))) return; // you saw it finish
     const { title, body } = KTNotify.message(cmd, code, ms, short(pane.cwd));
-    invoke("notify", { title, body, tag }).catch(() => {});
+    invoke("notify", { title, body, tag: tagFor(pane) }).catch(() => {});
   }
 
   /** Shows the pane a notification was about, if it is still open. */
   function showPane(tag) {
-    const pane = toldAbout.get(tag)?.deref();
+    const pane = paneOf.get(tag)?.deref();
     const tab = pane && tabOf(pane);
     if (!tab) { active()?.focus(); return; }
     activate(tab);
     goToPane(pane);
   }
+
+  let finished = null; // shows the pane of the last message about a finished command
 
   function chooseNotifyAfter() {
     const now = notifyAfter();
@@ -985,22 +1002,34 @@
     // A command in another window, or another tab, finished while you were here.
     webview?.listen("notify-toast", (e) => {
       const { title, body, label, tag } = e.payload;
-      toast(`${title} ${body}`, "", () => invoke("show_pane", { label, tag }).catch(() => {}));
+      const show = () => {
+        finished = null;
+        $("toast").hidden = true;
+        invoke("show_pane", { label, tag }).catch(() => {});
+      };
+      finished = show; // also in the palette, for the keyboard
+      toast(`${title} ${body}`, "", show);
     }).catch(() => {});
   }
 
   // ---------- shared with kerstel.js ----------
   let toastTimer = 0;
-  /** Shows a short message. With `onClick`, it stays longer and clicking it runs that. */
+  /**
+   * Shows a short message. With `onClick`, it stays longer and has a Show button.
+   * The button doesn't take the focus from the terminal; the palette offers the
+   * same thing for the keyboard.
+   */
   function toast(text, kind = "", onClick = null) {
     const el = $("toast");
     el.textContent = text;
     el.className = "toast " + kind + (onClick ? " link" : "");
     el.onclick = onClick && (() => { el.hidden = true; onClick(); });
     if (onClick) {
-      const go = document.createElement("span");
+      const go = document.createElement("button");
+      go.type = "button";
       go.className = "toastgo";
       go.textContent = "Show";
+      go.addEventListener("mousedown", (e) => e.preventDefault()); // keep the terminal's focus
       el.append(go);
     }
     el.hidden = false;

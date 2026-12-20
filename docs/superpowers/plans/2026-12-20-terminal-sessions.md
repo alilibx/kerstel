@@ -101,7 +101,7 @@ Branch `feat/terminal-tabs`.
   - On macOS, Quit in the app menu is a custom `quit` item sent to the focused window (or any window), which asks and then calls `quit_app`.
 - **Notifications (#152):**
   - `ui/notify.js` has the pure parts, tested with `bun test`: the program's name, durations, the threshold, and the message.
-  - When a pane's command ends (`onCommandDone`, with its duration), `app.js` checks the threshold, read fresh from the stored preferences, then whether the pane's tab is in view in a focused window. If it isn't, `app.js` keeps a weak reference to the pane under a tag and calls Rust's `notify(title, body, tag)`.
+  - When a pane's command ends (`onCommandDone`, with its duration), `app.js` checks the threshold, read fresh from the stored preferences, then whether the pane's tab is in view in a focused window. If it isn't, `app.js` keeps a weak reference to the pane under its tag (one per pane, for as long as it lives) and calls Rust's `notify(title, body, tag)`.
   - `notify.rs`: with a window focused, it emits `notify-toast` to that window, which shows a clickable message. Otherwise a thread shows a `notify-rust` notification and waits for its click (at most 32 wait at once). A click calls `show_pane(label, tag)`, which unminimizes, shows and focuses the window and emits `show-pane`. Then `app.js` switches to the tab and the pane.
   - macOS: `set_application` with the bundle identifier, or Terminal's under `cargo run`.
   - The palette has a choice mode (`openChoice`) for the threshold.

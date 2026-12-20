@@ -17,6 +17,20 @@ describe("the program's name", () => {
     expect(programName("")).toBe("A command");
   });
 
+  test("reads quotes, brackets and escapes the way the shell does", () => {
+    expect(programName('API_TOKEN="prefix;supersecret suffix" sleep 15')).toBe("sleep");
+    expect(programName("API_TOKEN='a && secret b' sleep 15")).toBe("sleep");
+    expect(programName("X=$(cat key; secret b) make")).toBe("make");
+    expect(programName("X=`secret; b` make")).toBe("make");
+    expect(programName("X=a\\;secret make")).toBe("make");
+    expect(programName("(cd app && secret)")).toBe("A command");
+  });
+
+  test("says nothing when a quote or bracket is left open", () => {
+    expect(programName('TOKEN="abc; secret sleep 5')).toBe("A command");
+    expect(programName("X=$(secret; b make")).toBe("A command");
+  });
+
   test("looks past wrappers and set-up commands", () => {
     expect(programName("sudo make install")).toBe("make");
     expect(programName("env FOO=1 cargo test")).toBe("cargo");

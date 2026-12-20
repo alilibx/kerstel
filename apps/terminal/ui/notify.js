@@ -11,14 +11,48 @@
   const NAME = /^[\w.+@-]{1,40}$/;
 
   /**
+   * A command line's simple commands, each as its words, the way the shell reads
+   * them: quotes, backslashes, `$(…)`, `(…)` and backticks keep what they hold in
+   * one word, and `;`, `&`, `|` and newlines between them end a command. Null
+   * when the line doesn't close a quote or a bracket, so nothing is guessed.
+   */
+  function commands(line) {
+    const out = [];
+    let words = [], word = "", quote = "", depth = 0, tick = false;
+    const endWord = () => { if (word) words.push(word); word = ""; };
+    const endCommand = () => { endWord(); if (words.length) out.push(words); words = []; };
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote) {
+        word += c;
+        if (c === "\\" && quote === '"' && i + 1 < line.length) word += line[++i];
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (c === "\\") { word += c + (line[i + 1] ?? ""); i++; continue; }
+      if (c === "'" || c === '"') { quote = c; word += c; continue; }
+      if (c === "`") { tick = !tick; word += c; continue; }
+      if (c === "(") { depth++; word += c; continue; }
+      if (c === ")") { depth--; word += c; if (depth < 0) return null; continue; }
+      if (depth > 0 || tick) { word += c; continue; }
+      if (c === ";" || c === "&" || c === "|" || c === "\n") endCommand();
+      else if (/\s/.test(c)) endWord();
+      else word += c;
+    }
+    if (quote || depth || tick) return null;
+    endCommand();
+    return out;
+  }
+
+  /**
    * The name of the program a command line runs, never its arguments, which can
    * hold tokens: `TOKEN=x ./node_modules/.bin/vite build` is "vite". Skips
    * `VAR=value` settings, wrappers like `sudo`, and set-up commands like `cd`.
+   * When in doubt it says "A command".
    */
   function programName(cmd) {
     let setup = null;
-    for (const part of String(cmd ?? "").split(/&&|\|\||;|\n/)) {
-      const words = part.split("|")[0].trim().split(/\s+/).filter(Boolean);
+    for (const words of commands(String(cmd ?? "")) ?? []) {
       let i = 0;
       for (;;) {
         while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
