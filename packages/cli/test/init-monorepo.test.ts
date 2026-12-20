@@ -5,9 +5,11 @@ import { dirname, join } from "node:path";
 import { parseInitArgs, runInit, suppliedValue, type InitOptions } from "../src/commands/init";
 import { startDaemon, type DaemonHandle } from "../src/daemon/server";
 import { ensureToken } from "../src/daemon/token";
+import { withAgentNotes } from "../src/init/agent-notes";
 import { DefaultsPrompter, ScriptedPrompter } from "../src/init/prompts";
 import { socketPath } from "../src/paths";
 import { loadOrCreateDataKey } from "../src/vault/keychain";
+import { planUninstall } from "../src/uninstall/plan";
 import { openVault, type Vault } from "../src/vault/store";
 import { captureLog } from "./helpers/capture-log";
 import { isolateEnv, restoreEnv } from "./helpers/isolate-env";
@@ -372,4 +374,33 @@ test("the .gitignore question counts plaintext in packages and files this run le
   expect(warning).toContain("apps/web/docker/.env: DB_PASSWORD");
   expect(warning).not.toContain("stale-value-1");
   expect(readFileSync(join(root, ".gitignore"), "utf8")).toBe(".env\n.env.*\n");
+});
+
+test("the note for coding agents goes in the root's AGENTS.md, and uninstall finds it there", async () => {
+  isolateEnv({ prefix: "mono-agents" });
+  await bootLocalDaemon();
+  const rules = "# Rules\n\nWrite tests first.\n";
+  const root = makeTree({
+    "package.json": pkg("shop", { workspaces: ["apps/*"] }),
+    "AGENTS.md": rules,
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "apps/web/package.json": pkg("@shop/web"),
+    "apps/web/.env": "SESSION_SECRET=web-session-1\n",
+  });
+  const log = captureLog();
+  let code: number;
+  try {
+    code = await runInit(options(root, ["--yes"]), new DefaultsPrompter());
+  } finally {
+    log.restore();
+  }
+  expect(code).toBe(0);
+  expect(log.text()).toContain("(root): AGENTS.md: a note on Kerstel for coding agents is added");
+  expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(withAgentNotes(rules));
+  expect(existsSync(join(root, "apps/web/AGENTS.md"))).toBe(false);
+
+  const { key } = await loadOrCreateDataKey();
+  const plan = await withVault((vault) => planUninstall(vault, key));
+  const notes = plan.files.filter((file) => file.path === join(root, "AGENTS.md"));
+  expect(notes.map((file) => [file.label, file.after])).toEqual([["web: ../../AGENTS.md", rules]]);
 });
