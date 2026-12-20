@@ -106,7 +106,13 @@ Branch `feat/terminal-tabs`.
   - macOS: `set_application` with the bundle identifier, or Terminal's under `cargo run`.
   - The palette has a choice mode (`openChoice`) for the threshold.
   - Checked on Linux under Xvfb with a fake `org.freedesktop.Notifications` service in dbus-python, which logs each notification and sends `ActionInvoked` to click it.
-- **Restore (#153):** `session.json` through Rust `session_load` and `session_save`, saved after a 2 s debounce.
+- **Restore (#153):**
+  - `ui/session.js` has the pure parts, tested with `bun test`: `snapshot` (a window's tabs as data), `parse` (checks and tidies saved data: sizes, depth, counts, names) and `build` (a layout tree with a pane per folder).
+  - `app.js` saves through `session_save` a second after a change (`renderBar` and `sizeBoxes` call `saveSoon`), and at once before quitting, before the window closes, and when the last tab closes (with no tabs, for a fresh start). At launch the first window calls `session_restore(reopen)`; a reopened window gets its tabs in `__KT_START__.restore`.
+  - `session.rs` keeps each open window's tabs and place by label, in the order they opened. `Moved` and `Resized` update the place. On `Destroyed`, it forgets the window if others remain and the app isn't quitting. `quit_app` and `RunEvent::ExitRequested` set quitting. It writes `session.json` (version 1) in the app config folder through a temporary file.
+  - Window calls from a worker thread wait for the main thread, so `put` and `moved` read the window before taking the lock. Doing it the other way round deadlocked against the main thread's `Resized` handler.
+  - `new_window` and reopening share `open_window`.
+  - Checked under Xvfb: two windows, a split and renamed tab, and a missing folder came back after SIGTERM; closing one of two forgot it; the last one came back; closing every tab started fresh.
 - **Drop (#154):** Tauri's `onDragDropEvent`, with POSIX single-quote escaping.
 - **Settings (#155):** `settings.json` through Rust, a `settings` event broadcast to every window, and the light theme in CSS variables.
 - **Quick terminal (#156):** `tauri-plugin-global-shortcut` and a `quick` window. It is off on Wayland, which is detected through `WAYLAND_DISPLAY`.

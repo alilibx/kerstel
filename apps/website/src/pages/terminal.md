@@ -57,6 +57,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 - A hairline between commands, with each command's duration and a ✓ or ✕ with its exit code. Click the ✓ or ✕ to copy what the command printed, and press ⌘↑ or ⌘↓ to jump between commands.
 - Closing a pane, tab or window while a program such as `vim` or `ssh` runs in it asks first, and Enter keeps it open.
 - When a command that took 10 seconds or more finishes in a tab you're not looking at, you hear about it: "npm finished ✓ in 2m 3s". Click the notification to go back to it. It names only the program, never its arguments.
+- Your windows and tabs come back when you reopen it, splits and names included, with a fresh shell in each folder. Scrollback, output and commands are never saved.
 - A row of key hints that lights up as you use them. Hide it once you know them.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.
 </section>
