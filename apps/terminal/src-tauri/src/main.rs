@@ -105,6 +105,9 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item("newWindow", "New Window", "CmdOrCtrl+N")?,
             &item("newTab", "New Tab", "CmdOrCtrl+T")?,
             &sep()?,
+            &item("splitRight", "Split Right", "CmdOrCtrl+D")?,
+            &item("splitDown", "Split Down", "CmdOrCtrl+Shift+D")?,
+            &sep()?,
             &item("close", "Close", "CmdOrCtrl+W")?,
         ])?,
         &Submenu::with_items(app, "Edit", true, &[

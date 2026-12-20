@@ -172,7 +172,7 @@ On macOS the modifier is ⌘. On Linux it is Ctrl+Shift, because every plain Ctr
 
 The Linux split keys follow Ghostty. Ctrl+Shift+↑ and ↓ take over GNOME Terminal's scroll-a-line keys. Alt+digit is left alone, because readline uses it for numeric arguments when Option or Alt is Meta.
 
-The key-hint footer gains two hints, **New tab** and **Split**. To keep the footer on one row at the default window width, **New tab** replaces the **Tab Complete** hint, which only repeated what every shell does. Every other new action is in the palette, which adds a **Tabs** group listing the open tabs to switch to. The palette also shows a chord in full, such as ⌘⇧D, where today it can only show the modifier and one key.
+The key-hint footer gains two hints, **New tab** and **Split**. To keep the footer on one row at the default window width, **New tab** replaces the **Tab Complete** hint and **Split** replaces the **History** (↑) hint, since both only repeated what every shell does. Every other new action is in the palette, which adds a **Tabs** group listing the open tabs to switch to. The palette also shows a chord in full, such as ⌘⇧D, where today it can only show the modifier and one key.
 
 ## 12. Delivery
 

@@ -56,7 +56,15 @@ Branch `feat/terminal-tabs`.
   - the macOS `Menu` sends events to the focused window;
   - the new window's first folder reaches its page through an initialization script (`window.__KT_START__`), not the URL;
   - each page calls `pty_reset_window` when it starts, ending shells an earlier load of the same window left behind.
-- **Splits (#147):** `ui/layout.js`, a pure split tree (split, close, focus by direction with rectangles, resize, zoom), with `bun test`. The DOM is nested flex boxes with drag handles.
+- **Splits (#147):**
+  - `ui/layout.js` is a pure split tree, tested with `bun test`. It covers split, close, focus by direction (from each pane's rectangle), next and previous in reading order, resize and zoom.
+  - Splits are n-ary: splitting the same way as the parent adds a sibling that shares the pane's room, and a split left with one child folds into its parent.
+  - A closed pane's room goes to the sibling before it, or the one after it for the first child.
+  - The 12-column by 4-row minimum is measured from the focused pane's cell size and passed in as a share of the tab.
+  - Each tab is a `.tabview` element of nested flex boxes, with 1px dividers that have a wider grab area, dragged with pointer capture.
+  - Zoom is CSS only: the zoomed pane and the splits around it get `.zoompath`, and everything else is hidden, so no terminal is detached.
+  - Each pane keeps its own padding, as `content-box`, so the fit addon measures the inside.
+  - A pane's element is blurred before the layout is rebuilt, because moving a focused terminal doesn't blur it.
 - **Find and links (#148, #149):**
   - vendor `@xterm/addon-search` and `@xterm/addon-web-links`;
   - add `tauri-plugin-opener` with a scope of `http`, `https` and paths;

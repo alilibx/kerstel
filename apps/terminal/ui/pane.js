@@ -47,8 +47,13 @@
       this.disposed = false;
       this.pending = [];
 
+      // The pane is a flex item with no padding, so its size is exactly its share
+      // of the split; the terminal sits inset inside it.
       this.el = document.createElement("div");
       this.el.className = "pane";
+      this.inner = document.createElement("div");
+      this.inner.className = "term";
+      this.el.append(this.inner);
       o.host.append(this.el);
       const term = (this.term = new Terminal({
         allowProposedApi: true,
@@ -65,7 +70,7 @@
       }));
       this.fitAddon = new FitAddon.FitAddon();
       term.loadAddon(this.fitAddon);
-      term.open(this.el);
+      term.open(this.inner);
       term.textarea?.addEventListener("focus", () => o.onFocus?.(this));
       term.attachCustomKeyEventHandler((e) => !o.onKey(e, this));
       this.listen();

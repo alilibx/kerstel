@@ -12,6 +12,7 @@
     <div class="where" id="where" data-tauri-drag-region>
       <span id="cwd" data-tauri-drag-region>~</span>
       <span id="branch" class="branch" hidden></span>
+      <span id="zoomMark" class="zoommark" hidden title="A pane fills the tab">⤢</span>
     </div>
     <div class="tabs" id="tabs" role="tablist" aria-label="Tabs" hidden data-tauri-drag-region></div>
     <button class="kbtn" id="kbtn" type="button" title="Kerstel">◆ Kerstel</button>
@@ -26,8 +27,8 @@
     <span class="hint" data-hint="palette"><kbd data-mod>K</kbd>Commands</span>
     <span class="hint" data-hint="clear"><kbd data-mod>L</kbd>Clear</span>
     <span class="hint" data-hint="newTab"><kbd data-mod>T</kbd>New tab</span>
+    <span class="hint" data-hint="split"><kbd data-chord="splitRight">⌘D</kbd>Split</span>
     <span class="hint" data-hint="kerstel"><kbd data-mod>J</kbd>Kerstel</span>
-    <span class="hint" data-hint="up"><kbd>↑</kbd>History</span>
     <span class="hint" data-hint="zoom"><kbd data-mod>=</kbd>Zoom</span>
     <span class="hint hide" data-hint="toggle"><kbd data-mod>/</kbd>Hide</span>
   </footer>
@@ -45,6 +46,7 @@
   <div class="toast" id="toast" hidden></div>
 
   <script src="tabs.js"></script>
+  <script src="layout.js"></script>
   <script src="pane.js"></script>
   <script src="app.js"></script>
   <script src="kerstel.js"></script>

@@ -9,8 +9,8 @@ function list(n: number) {
   for (let i = 0; i < n; i++) tabs.add(`p${i + 1}`);
   return tabs;
 }
-const order = (tabs: any) => tabs.tabs.map((t: any) => t.pane).join(" ");
-const active = (tabs: any) => tabs.active?.pane ?? null;
+const order = (tabs: any) => tabs.tabs.map((t: any) => t.layout).join(" ");
+const active = (tabs: any) => tabs.active?.layout ?? null;
 
 describe("tabs", () => {
   test("a new tab opens after the active one and becomes active", () => {
@@ -41,16 +41,16 @@ describe("tabs", () => {
 
   test("next and previous wrap around", () => {
     const tabs = list(3);
-    expect(tabs.step(1).pane).toBe("p1");
-    expect(tabs.step(-1).pane).toBe("p3");
-    expect(tabs.step(-1).pane).toBe("p2");
+    expect(tabs.step(1).layout).toBe("p1");
+    expect(tabs.step(-1).layout).toBe("p3");
+    expect(tabs.step(-1).layout).toBe("p2");
   });
 
   test("tabs 1 to 8 go by position and 9 goes to the last", () => {
     const tabs = list(10);
-    expect(tabs.go(2).pane).toBe("p2");
-    expect(tabs.go(9).pane).toBe("p10");
-    expect(tabs.go(8).pane).toBe("p8");
+    expect(tabs.go(2).layout).toBe("p2");
+    expect(tabs.go(9).layout).toBe("p10");
+    expect(tabs.go(8).layout).toBe("p8");
     expect(list(2).go(5)).toBeNull();
   });
 
