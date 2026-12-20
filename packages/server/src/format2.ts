@@ -468,8 +468,25 @@ export function createFormat2(ctx: Format2Context) {
       slices.map((s) => s.id),
       "slices",
     );
+    // A rotation replaces every slice key. One that leaves a slice out would
+    // drop it and every record in it: most likely a slice another device
+    // created after this one read the list. An upgrade has none to cover.
+    const missing = [...oldEpochs.keys()].filter((sliceId) => !slices.some((s) => s.id === sliceId));
+    if (missing.length > 0) {
+      fail(409, "vault_moved", `The rotation leaves out ${missing.length === 1 ? "a slice" : `${missing.length} slices`} the vault has. Fetch the keys, then rotate again.`);
+    }
+    if (vault.format === 2 && slices.length !== oldEpochs.size) {
+      fail(400, "bad_request", "A rotation keeps the vault's slices; create new ones with POST /slices.");
+    }
     const epochs = new Map(slices.map((s) => [s.id, s.epoch]));
     const directory = sealed(body.directory, "directory", LIMITS.recordBytes);
+    // The directory is replaced too, so the caller says which revision its
+    // copy merged; one another device has written since would be lost.
+    const directoryRev = count(body.directoryRev, "directoryRev");
+    const currentDirectory = db.query<{ rev: number }, [string]>("SELECT rev FROM directories WHERE vault_id = ?").get(vaultId)?.rev ?? 0;
+    if (directoryRev !== currentDirectory) {
+      fail(409, "vault_moved", `The directory is at revision ${currentDirectory}, not ${directoryRev}. Fetch it, then rotate again.`);
+    }
 
     // Records were validated by the caller for shape; here, that each names a slice of the new set.
     const records = array(body.records, "records", LIMITS.recordsPerVault).map((value, i) => {

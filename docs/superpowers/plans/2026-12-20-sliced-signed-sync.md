@@ -40,7 +40,7 @@ Two PRs, stacked on part A1 (#136):
 | `GET /access-lists?since=n`, `GET /directory`, `PUT /directory` | new |
 | `POST /devices` | adds `accessList` and `sliceKeys` for the new device |
 | `DELETE /devices/:self` | adds `accessList` without the device |
-| `POST /epochs` | a format-2 rotation, or a format-1 vault's upgrade: directory key, every slice with a new epoch and key, records re-signed, access list, directory blob |
+| `POST /epochs` | a format-2 rotation, or a format-1 vault's upgrade: directory key, every slice with a new epoch and key, records re-signed, access list, directory blob and the `directoryRev` it merged. 409 `vault_moved` when the records, the directory or the slice list moved on since the device read them: a rotation must name exactly the vault's slices |
 
 Limits: 128 devices of which 32 owners, 2,000 slices (spec §9).
 

@@ -298,6 +298,7 @@ describe("rotation and upgrade", () => {
           records: [{ id: newId(), slice, blob: blob() }],
           accessList,
           directory: blob(),
+          directoryRev: 0,
         },
       };
     };
@@ -339,6 +340,7 @@ describe("rotation and upgrade", () => {
           records: [{ id: newId(), slice, blob: blob() }],
           accessList,
           directory: blob(),
+          directoryRev: 1,
         },
       };
     };
@@ -350,6 +352,40 @@ describe("rotation and upgrade", () => {
     expect(h.db.query("SELECT COUNT(*) AS n FROM slice_keys").get()).toEqual({ n: 1 });
     expect(h.db.query("SELECT epoch FROM slices").get()).toEqual({ epoch: 2 });
     expect((await v2(laptop, "GET", `/v1/vaults/${owner.vaultId}/keys`)).status).toBe(401);
+  });
+
+  test("a rotation must cover every slice and the directory revision it merged", async () => {
+    const { owner, chain } = await v2Vault();
+    const kept = await createSlice(owner, [owner]);
+    const other = await createSlice(owner, [owner]);
+    const extra = newId();
+    const rotation = (slices: string[], directoryRev: number) => ({
+      format: 2,
+      epoch: 2,
+      baseRevision: 0,
+      removeDevices: [],
+      sealedKeys: { [owner.id]: blob(80) },
+      sealedNames: { [owner.id]: blob(40) },
+      slices: slices.map((id) => ({ id, epoch: id === extra ? 1 : 2, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } })),
+      records: [],
+      accessList: chain.next([entryOf(owner)], owner),
+      directory: blob(),
+      directoryRev,
+    });
+    const path = `/v1/vaults/${owner.vaultId}/epochs`;
+
+    // A slice created after the rotating device read the list would be dropped.
+    expect((await body(await v2(owner, "POST", path, rotation([kept], 1)))).error).toBe("vault_moved");
+    // A slice the vault doesn't have is not the rotation's to add.
+    expect((await body(await v2(owner, "POST", path, rotation([kept, other, extra], 1)))).error).toBe("bad_request");
+    // Another device wrote the directory since this one merged it.
+    expect((await v2(owner, "PUT", `/v1/vaults/${owner.vaultId}/directory`, { baseRev: 1, blob: blob() })).status).toBe(200);
+    expect((await body(await v2(owner, "POST", path, rotation([kept, other], 1)))).error).toBe("vault_moved");
+
+    const ok = rotation([kept, other], 2);
+    expect((await v2(owner, "POST", path, ok)).status).toBe(200);
+    chain.accept(ok.accessList);
+    expect(h.db.query("SELECT rev FROM directories").get()).toEqual({ rev: 3 });
   });
 
   test("a format-1 rotation of a format-2 vault is refused", async () => {

@@ -321,6 +321,12 @@ export interface RotateBodyV2 extends Omit<RotateBody, "records"> {
   records: { id: string; slice: string; blob: string }[];
   accessList: SignedAccessList;
   directory: string;
+  /**
+   * The directory revision `directory` was merged from (0 when there was
+   * none). The server refuses a rotation with 409 `vault_moved` when the
+   * directory has moved on since, as for `baseRevision`.
+   */
+  directoryRev: number;
 }
 
 export interface DirectoryOut {
