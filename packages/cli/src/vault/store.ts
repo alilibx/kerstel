@@ -191,8 +191,8 @@ export interface SyncTable {
   rebase(ref: SyncKey, rev: number, counter?: number): void;
   /**
    * Format 2: adds and removes environments as the synced directory says. A
-   * name that goes takes its values and their sync rows with it, untracked:
-   * the device that removed it sends the deletions. One holding a change not
+   * name that goes takes its values with it, untracked: the device that
+   * removed it sends the deletions. Their sync rows keep their counters. One holding a change not
    * yet sent, or an open conflict, stays: checked inside the transaction, so
    * a write made meanwhile is never lost. `keep` gets the values first,
    * inside the transaction, so a backup that fails changes nothing.
@@ -678,7 +678,9 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
             deleteSecret(row, name);
             record("remove", row, name);
           }
-          db.query("DELETE FROM sync_state WHERE environment = $env").run({ $env: name });
+          // The rows stay, clean, so their write counters do: a value set in
+          // this environment again later must count past the deletions the
+          // other device sent, or that device would refuse it as older.
           db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
           db.query("UPDATE projects SET environment = NULL WHERE environment = $name").run({ $name: name });
           rewriteEnvFiles((env) => (env === name ? null : env));

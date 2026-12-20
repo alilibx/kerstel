@@ -503,6 +503,33 @@ describe("format 2", () => {
     expect(b.with((v) => [v.getSecret(PORT), v.getSecret(PORT, "dev"), v.getSecret(PORT, "prod")])).toEqual(["4000", null, null]);
   });
 
+  test("a value set again in an environment that was removed and added back reaches the device that removed it", async () => {
+    const s = server();
+    const a = await firstDevice(s);
+    const b = device();
+    await pair(a, b, s);
+    // a removes prod, sending deletions; b follows.
+    a.with((v) => v.removeEnvironment("prod", { keep: () => {} }));
+    expect((await run(a, s, [])).code).toBe(0);
+    expect((await run(b, s, [])).code).toBe(0);
+    expect(b.with((v) => v.listEnvironments())).toEqual(["dev"]);
+    // The server prunes the old deletions.
+    const head = s.db.query<{ head: number }, []>("SELECT head FROM vaults").get()!.head;
+    s.db.query("DELETE FROM records WHERE gone = 1").run();
+    s.db.query("UPDATE vaults SET pruned_rev = ?").run(head);
+
+    b.with((v) => {
+      v.addEnvironment("prod");
+      v.setSecret(DB, "postgres://prod-again", "prod");
+    });
+    const pushed = await run(b, s, []);
+    expect(pushed.code).toBe(0);
+    const pulled = await run(a, s, []);
+    expect(pulled.code).toBe(0);
+    expect(pulled.out).not.toContain("older write");
+    expect(a.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod")])).toEqual([["dev", "prod"], "postgres://prod-again"]);
+  });
+
   test("a server that speaks only format 1 can't take a vault with environments", async () => {
     const s = server([1]);
     const a = device();

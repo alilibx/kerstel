@@ -240,6 +240,8 @@ interface ReadRecord {
   value: string | null;
   counter: number;
   payload: PayloadV2;
+  /** Another value under a write counter this device already holds a value for: a conflict, never applied. */
+  diverged?: boolean;
 }
 
 /** What reading a page of records found besides refusals. */
@@ -305,15 +307,13 @@ function readRecord(ctx: SyncContext, record: RecordOut, refused: string[], note
     refused.push(`${label}, an older write than this device has seen`);
     return null;
   }
-  // The same write counter with another value: two writes under one number,
-  // or an old one replayed after this device's copy. Neither is applied.
-  if (row && row.counter > 0 && p.counter === row.counter && !row.dirty && !row.conflict) {
-    if (ctx.vault.getSecret(secretOf(ref), ref.environment) !== value) {
-      refused.push(`${label}, another value under a write this device has seen`);
-      return null;
-    }
-  }
-  return { ref, value, counter: p.counter, payload: p };
+  // The same write counter with another value: two devices that each wrote
+  // under one number, as after an environment was removed and added again
+  // while a deletion was pruned. Never applied on its own: you choose.
+  const diverged =
+    row !== null && row.counter > 0 && p.counter === row.counter && !row.dirty && !row.conflict &&
+    ctx.vault.getSecret(secretOf(ref), ref.environment) !== value;
+  return { ref, value, counter: p.counter, payload: p, ...(diverged ? { diverged } : {}) };
 }
 
 // ---- Conflicts ------------------------------------------------------------------------
@@ -346,12 +346,17 @@ type Plan =
   | { kind: "conflict"; ref: ValueRef; conflict: StoredConflict };
 
 /** As format 1's `planRecord`, for one value. */
-function planRecord(ctx: SyncContext, read: { ref: ValueRef; value: string | null; counter: number }, rev: number, fromPush = false): Plan | null {
+function planRecord(
+  ctx: SyncContext,
+  read: { ref: ValueRef; value: string | null; counter: number; diverged?: boolean },
+  rev: number,
+  fromPush = false,
+): Plan | null {
   const { ref, value, counter } = read;
   const row = ctx.vault.sync.row(ref);
   if (!fromPush && row && !row.conflict && rev <= row.baseRev) return null;
   const local = ctx.vault.getSecret(secretOf(ref), ref.environment);
-  if (row?.conflict) return { kind: "conflict", ref, conflict: conflictOf(ctx, rev, value, counter) };
+  if (row?.conflict || read.diverged) return { kind: "conflict", ref, conflict: conflictOf(ctx, rev, value, counter) };
   if (!row || !row.dirty) {
     if (local === value && row?.baseRev === rev) return null;
     return { kind: "apply", ref, value, rev, change: row?.change ?? 0, counter, loser: local !== value ? local : null };
@@ -461,8 +466,11 @@ export async function pull2(ctx: SyncContext, report: SyncReport, full = false):
     const plans: Plan[] = [];
     for (const record of page.records) seen.add(record.id);
     for (const { record, read } of await readPage(ctx, page.records, report, notes)) {
-      if (inRemovedEnvironment(ctx, read.ref)) {
-        if (read.value !== null) skipped.add(read.ref.environment);
+      // A value for an environment this vault no longer has is skipped. A
+      // deletion still lands: it raises the counter, so a value set there
+      // again later counts past it.
+      if (read.value !== null && inRemovedEnvironment(ctx, read.ref)) {
+        skipped.add(read.ref.environment);
         continue;
       }
       const plan = planRecord(ctx, read, record.rev);
@@ -659,13 +667,17 @@ async function ensureSlice(ctx: SyncContext, name: string): Promise<SliceState> 
 
 export async function push2(ctx: SyncContext, report: SyncReport): Promise<void> {
   try {
-    await pushBatches(ctx, report);
+    // Once more when the server held nothing where this device expected a
+    // record: the value goes out again as a new one.
+    if (await pushBatches(ctx, report)) await pushBatches(ctx, report);
   } catch (error) {
     if (!(error instanceof RotatedMeanwhile)) throw error;
   }
 }
 
-async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<void> {
+/** Returns true when some value should go out again, based on nothing. */
+async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<boolean> {
+  let again = false;
   const { vaultId, deviceId } = ctx.config;
   const pending = ctx.vault.sync.rows().filter((r) => r.dirty && !r.conflict);
   for (let i = 0; i < pending.length; i += PUSH_BATCH) {
@@ -714,7 +726,18 @@ async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<void> 
     for (const record of result.conflicts) {
       const s = sent.get(record.id);
       if (record.blob !== null || !s) continue;
-      // A record the server holds without a value: a deletion it kept no copy of.
+      if (record.rev === 0) {
+        // The server holds no record at all: format 2 prunes only old
+        // deletions, so the one this device based its change on is gone.
+        // Nothing is lost by sending the value as a new record.
+        const local = ctx.vault.getSecret(secretOf(s.ref), s.ref.environment);
+        if (local === null) ctx.vault.sync.adopt(s.ref, 0, s.change);
+        else {
+          ctx.vault.sync.rebase(s.ref, 0);
+          again = true;
+        }
+        continue;
+      }
       const plan = planRecord(ctx, { ref: s.ref, value: null, counter: s.counter - 1 }, record.rev, true);
       if (plan) plans.push(plan);
     }
@@ -725,6 +748,7 @@ async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<void> 
     }
     applyPlans(ctx, plans, report);
   }
+  return again;
 }
 
 // ---- One sync, and settling -------------------------------------------------------------------
