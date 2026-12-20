@@ -170,7 +170,7 @@
 </tr>
 <tr>
 <td><code>kerstel env add &lt;name&gt;...</code></td>
-<td>Add environments. The first one also adds <code>dev</code>, the environment your devices use unless you pick another. Refused on a vault that syncs: environments don&#39;t sync yet.</td>
+<td>Add environments. The first one also adds <code>dev</code>, the environment your devices use unless you pick another. On a vault that syncs in the older sync format, it refuses and says to run <code>kerstel sync upgrade</code>.</td>
 </tr>
 <tr>
 <td><code>kerstel env rm &lt;name&gt; [--force]</code></td>
@@ -267,6 +267,10 @@
 <tr>
 <td><code>kerstel sync remove-device &lt;name&gt;</code></td>
 <td>Remove another device, named as <code>sync devices</code> lists it (or by its key fingerprint, when two share a name). It replaces the sync key: every record is encrypted again under a new key that only the remaining devices receive, and the removed device&#39;s requests are refused from then on. If another device pushes meanwhile, it pulls and starts again, so that change is kept. It refuses while a conflict is open, and stops without changing anything if a device the server lists is unverified, so the new key never goes to a key the server swapped in. The removed device already had every value, so it reminds you to rotate any secret it should no longer hold. To remove this device, use <code>sync off</code>.</td>
+</tr>
+<tr>
+<td><code>kerstel sync upgrade</code></td>
+<td>Move a vault that syncs in the older format to the one that carries environments. It syncs first, then sends one request that encrypts every value again, a key per project, signed by this device, and lists every device in the vault as an owner. It refuses while a conflict is open, while the server runs a <code>kerstel-server</code> too old for it, or while a device runs a Kerstel that can&#39;t read the new format (it names each one: update Kerstel there and run <code>kerstel sync</code> once). On a vault already in the new format it says so and changes nothing.</td>
 </tr>
 <tr>
 <td><code>kerstel sync off [--delete-vault]</code></td>

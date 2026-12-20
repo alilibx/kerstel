@@ -71,9 +71,16 @@ kerstel env rm staging            # refuses while a key has a value in staging
 kerstel env rm staging --force    # removes them; they&#39;re kept in an encrypted backup
 kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment&#39;s value
 </code></pre>
+<h2>Sync</h2>
+<p>Environments sync between your devices with the rest of the vault: the list of environments, and each value in its own environment. Each project&#39;s values in each environment are encrypted under their own key, every value is signed by the device that wrote it, and each device checks those signatures against the vault&#39;s list of devices, so a server can&#39;t slip in a value of its own. See <a href="/docs/sync">Sync</a>.</p>
+<p>A vault you started syncing before environments uses the older sync format, which can&#39;t carry them. On such a vault, <code>kerstel env add</code> and <code>kerstel init</code> say so. To move it to the new format:</p>
+<ol>
+<li>Update <code>kerstel-server</code>, then Kerstel on every device, and run <code>kerstel sync</code> once on each.</li>
+<li>On any one device, run <code>kerstel sync upgrade</code>.</li>
+</ol>
+<p>The upgrade is one request. It refuses while a device still runs an older Kerstel, and names it. A device that hasn&#39;t run <code>kerstel sync</code> since its update counts as older until it does. Every device that joins the vault later gets the new format.</p>
 <h2>What doesn&#39;t work with environments yet</h2>
 <ul>
-<li><strong>Sync.</strong> Environments don&#39;t sync between your devices yet. A vault that syncs refuses <code>kerstel env add</code>, and <code>kerstel sync setup</code> and <code>sync join</code> refuse a vault with environments. They will sync in a later release.</li>
 <li><strong><code>move</code>.</strong> <code>kerstel move</code> skips a key with a value per environment, and says so.</li>
 </ul>
 <p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. A file you renamed during <code>init</code> gets the environment you chose for it. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
