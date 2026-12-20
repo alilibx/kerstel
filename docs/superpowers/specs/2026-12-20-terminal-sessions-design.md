@@ -101,6 +101,12 @@ The shell hooks already mark each prompt (OSC 133 A), the start of each command'
 
 Closing a pane, tab or window, or quitting, asks first when any of its panes has a program running in the foreground other than the shell itself. Rust checks this by comparing the PTY's foreground process group (`tcgetpgrp`, which `portable-pty` exposes as `process_group_leader`) with the shell's pid, and returns the program's name. The prompt is in-app, in the style of the palette: "**vim** is running in this tab. Close it anyway?" It has Close and Cancel buttons, and Enter means Cancel. A shell sitting at its prompt closes without asking, as do programs listed in an allowlist (`less`, `man`, `top`, `htop`) that lose nothing when closed.
 
+- Cancel has the focus, so Enter and Esc both cancel. Tab moves to Close, and Enter there closes. Clicking outside the prompt cancels, and no other shortcut runs while it is open.
+- The question names what is closing: "in this pane" for one pane of several, "in this tab", "in this window", or "in Kerstel Terminal" for quitting, whose button reads Quit. With several programs it names two and counts the rest ("**vim**, **node** and 2 more are running in this window").
+- When the process that leads the foreground group has exited while the rest of it runs, as can happen in a pipeline, the question says "**a program**".
+- `exec vim` runs vim in the shell's own process, so a foreground group led by the shell's pid is checked by name too: only the shell, or another shell it exec'd into, closes without asking.
+- The window's close button goes through Tauri's close-requested event, which the page answers after asking. On macOS, Quit in the app menu is the app's own item, not the predefined one, which would end the app at once. Quitting from the Dock or at logout doesn't ask, because the window library has no hook for it. Linux has no Quit: closing each window asks.
+
 ### 8.2 A notification when a long command finishes
 
 When a command that ran for at least the threshold (default 10 seconds, adjustable in Settings, or off) finishes while its window isn't focused, or while its tab isn't the active one, Kerstel Terminal shows a system notification. For example: "**npm** finished ✓ in 2m 3s · ~/code/app", or "**cargo** failed ✕ 101 in 48s". It shows only the program's name, never its arguments, because arguments can hold tokens. Clicking the notification focuses the window, the tab and the pane. There is no sound. It uses `tauri-plugin-notification`.

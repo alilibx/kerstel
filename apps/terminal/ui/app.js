@@ -90,10 +90,18 @@
     showActive();
   }
 
-  /** Closes a tab and every pane in it. Closing the last tab closes the window. */
-  function closeTab(id = tabs.activeId) {
-    const tab = tabs.remove(id);
-    if (!tab) return;
+  /**
+   * Closes a tab and every pane in it, asking first when a program is running
+   * in one of them. Closing the last tab closes the window.
+   */
+  async function closeTab(id = tabs.activeId) {
+    const tab = tabs.find(id);
+    if (!tab || !(await mayClose(tab.layout.panes(), "in this tab"))) return;
+    dropTab(tab);
+  }
+
+  function dropTab(tab) {
+    if (!tabs.remove(tab.id)) return; // already closed while asking
     if (tab.layout.has(findPane)) closeFind(false);
     for (const p of tab.layout.panes()) p.dispose();
     tab.el.remove();
@@ -102,11 +110,14 @@
   }
 
   /** ⌘W: closes the focused pane, or its tab when it is the tab's last pane. */
-  function closePane() {
+  async function closePane() {
     const tab = tabs.active;
     const pane = active();
     if (!tab || !pane) return;
     if (tab.layout.size === 1) { closeTab(tab.id); return; }
+    if (!(await mayClose([pane], "in this pane"))) return;
+    if (!tab.layout.has(pane)) return; // closed while asking
+    if (tab.layout.size === 1) { dropTab(tab); return; }
     if (pane === findPane) closeFind(false);
     tab.layout.remove(pane);
     pane.dispose();
@@ -603,6 +614,7 @@
     renameTab: () => tabs.active && openRename(tabs.active),
     moveTabLeft: () => moveTab(-1),
     moveTabRight: () => moveTab(1),
+    quit, // macOS: Quit in the app's menu
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -629,6 +641,7 @@
   // A shortcut can arrive twice on macOS, as a key and from the app's menu.
   let lastRun = { action: "", source: "", at: 0 };
   function run(action, source) {
+    if (answer) return; // the question before closing waits for its answer
     const now = performance.now();
     if (lastRun.action === action && lastRun.source !== source && now - lastRun.at < 250) return;
     lastRun = { action, source, at: now };
@@ -845,6 +858,64 @@
     else if (e.key === "Escape" || actionFor(e) === "palette") { e.preventDefault(); closePalette(); }
   });
   pal.addEventListener("mousedown", (e) => { if (e.target === pal) closePalette(); });
+
+  // ---------- asking before closing a running program ----------
+  const ask = $("ask"), askText = $("askText"), askOk = $("askOk"), askCancel = $("askCancel");
+  let answer = null; // answers the question on screen
+
+  /**
+   * Resolves true when `panes` may close: at once when no program other than
+   * the shell runs in them, otherwise when the user chooses to. With `panes`
+   * null, asks about every window, to quit.
+   */
+  async function mayClose(panes, where, quitting = false) {
+    if (answer) return false; // one question at a time
+    const ids = panes?.map((p) => p.session).filter((id) => id != null);
+    if (ids && !ids.length) return true;
+    let names;
+    try { names = await invoke("pty_running", ids ? { ids } : {}); } catch { return true; }
+    if (!names.length) return true;
+    if (answer) return false;
+    return new Promise((resolve) => {
+      const back = document.activeElement;
+      answer = (ok) => {
+        answer = null;
+        ask.hidden = true;
+        // Closing moves the focus on; staying gives it back.
+        if (!ok) (back?.isConnected && back !== document.body ? back : active())?.focus();
+        resolve(ok);
+      };
+      askText.replaceChildren(...KTAsk.question(names, where, quitting).map((p) => {
+        if (!p.bold) return p.text;
+        const b = document.createElement("b");
+        b.textContent = p.text; // a program's name is never read as HTML
+        return b;
+      }));
+      askOk.textContent = quitting ? "Quit" : "Close";
+      ask.hidden = false;
+      askCancel.focus(); // so Enter cancels
+    });
+  }
+  askCancel.addEventListener("click", () => answer?.(false));
+  askOk.addEventListener("click", () => answer?.(true));
+  ask.addEventListener("mousedown", (e) => { if (e.target === ask) { e.preventDefault(); answer?.(false); } });
+  ask.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // no shortcuts while asking
+    if (e.key === "Escape") { e.preventDefault(); answer?.(false); }
+    else if (e.key === "Enter") { e.preventDefault(); answer?.(e.target === askOk); } // Enter cancels, unless you moved to Close
+    else if (e.key === "Tab") { e.preventDefault(); (document.activeElement === askOk ? askCancel : askOk).focus(); }
+  });
+
+  /** macOS ⌘Q: quits, asking first when a program runs in any window. */
+  async function quit() {
+    if (await mayClose(null, "in Kerstel Terminal", true)) invoke("quit_app").catch(() => {});
+  }
+
+  // The window's close button, and closing its last tab. A window with no tabs
+  // left has nothing to ask about.
+  appWindow.onCloseRequested(async (e) => {
+    if (!(await mayClose(everyPane(), "in this window"))) e.preventDefault();
+  }).catch(() => {});
 
   // ---------- shared with kerstel.js ----------
   let toastTimer = 0;

@@ -10,6 +10,9 @@ adds a few quiet helpers:
   double-click it to name it. A dot marks a tab whose command finished while you were elsewhere.
 - **Windows**: ⌘N (Ctrl+Shift+N) opens another window in the current folder. Each window has its
   own tabs, and closing a window ends its shells.
+- **Asks before closing a running program**: closing a pane, tab or window, or quitting, while
+  a program such as `vim` or `ssh` runs in it asks first, and Enter keeps it open. A shell at its
+  prompt, and `less`, `man`, `top` and `htop`, close without asking.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
   folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
   not typing in are dimmed a little.
