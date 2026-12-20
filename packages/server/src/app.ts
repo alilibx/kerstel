@@ -6,11 +6,11 @@
  * orders writes, and never holds a key that opens a record.
  */
 import type { Database } from "bun:sqlite";
-import { createHash, timingSafeEqual } from "node:crypto";
 import {
   HEADERS,
   LIMITS,
   PROTOCOL_PREFIX,
+  SYNC_FORMATS,
   TIMING,
   base64urlBytes,
   isId,
@@ -24,6 +24,8 @@ import {
   type PushResponse,
   type RecordOut,
 } from "./protocol";
+import { createFormat2 } from "./format2";
+import { HttpError, array, count, device, empty, fail, id, json, object, safeEqual, sealed, unique, type Json } from "./validate";
 
 export interface AppOptions {
   db: Database;
@@ -66,21 +68,11 @@ const ROUTES = new Set([
   "POST vaults/:id/pairings",
   "GET vaults/:id/pairings/:id",
   "DELETE vaults/:id/pairings/:id",
+  "POST vaults/:id/slices",
+  "GET vaults/:id/access-lists",
+  "GET vaults/:id/directory",
+  "PUT vaults/:id/directory",
 ]);
-
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: ErrorCode,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-const fail = (status: number, code: ErrorCode, message: string): never => {
-  throw new HttpError(status, code, message);
-};
 
 // ---- Rate limits -------------------------------------------------------------
 
@@ -113,65 +105,6 @@ const RATE = {
   pairingPerIp: { limit: 30, windowMs: 60_000 },
 } as const;
 
-// ---- Validation ----------------------------------------------------------------
-
-type Json = Record<string, unknown>;
-
-function object(value: unknown, field: string): Json {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    fail(400, "bad_request", `${field} must be an object.`);
-  }
-  return value as Json;
-}
-
-function id(value: unknown, field: string): string {
-  if (!isId(value)) fail(400, "bad_request", `${field} must be a 22-character base64url ID.`);
-  return value as string;
-}
-
-function sealed(value: unknown, field: string, maxBytes: number): string {
-  const bytes = base64urlBytes(value);
-  if (bytes < 1) fail(400, "bad_request", `${field} must be base64url.`);
-  if (bytes > maxBytes) fail(413, "too_large", `${field} is over ${maxBytes} bytes.`);
-  return value as string;
-}
-
-function count(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    fail(400, "bad_request", `${field} must be a whole number, 0 or more.`);
-  }
-  return value as number;
-}
-
-function array(value: unknown, field: string, max: number): unknown[] {
-  if (!Array.isArray(value)) fail(400, "bad_request", `${field} must be an array.`);
-  const list = value as unknown[];
-  if (list.length > max) fail(413, "too_large", `${field} holds more than ${max} entries.`);
-  return list;
-}
-
-function unique(ids: string[], field: string): void {
-  if (new Set(ids).size !== ids.length) fail(400, "bad_request", `${field} lists an ID twice.`);
-}
-
-function device(value: unknown, field: string): DeviceInput {
-  const d = object(value, field);
-  if (!isPublicKey(d.signPub)) fail(400, "bad_request", `${field}.signPub must be a 32-byte key.`);
-  if (!isPublicKey(d.encPub)) fail(400, "bad_request", `${field}.encPub must be a 32-byte key.`);
-  return {
-    id: id(d.id, `${field}.id`),
-    signPub: d.signPub as string,
-    encPub: d.encPub as string,
-    sealedName: sealed(d.sealedName, `${field}.sealedName`, LIMITS.sealedBytes),
-  };
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const ha = createHash("sha256").update(a).digest();
-  const hb = createHash("sha256").update(b).digest();
-  return timingSafeEqual(ha, hb);
-}
-
 // ---- Rows ---------------------------------------------------------------------
 
 interface VaultRow {
@@ -179,6 +112,7 @@ interface VaultRow {
   epoch: number;
   head: number;
   pruned_rev: number;
+  format: number;
 }
 
 interface DeviceRow {
@@ -190,6 +124,8 @@ interface DeviceRow {
   added_at: number;
   added_by: string | null;
   last_seen: number | null;
+  kerstel_version: string | null;
+  sync_format: number | null;
 }
 
 interface PairingRow {
@@ -209,7 +145,19 @@ const deviceOut = (row: DeviceRow): DeviceOut => ({
   addedAt: row.added_at,
   addedBy: row.added_by,
   lastSeen: row.last_seen,
+  version: row.kerstel_version,
+  syncFormat: row.sync_format,
 });
+
+/** What a request says about the client: its version, kept to a short printable string, and its highest sync format. */
+function clientFacts(request: Request): { version: string | null; format: number } {
+  const version = request.headers.get(HEADERS.version);
+  const format = Number(request.headers.get(HEADERS.syncFormat) ?? "1");
+  return {
+    version: version !== null && /^[0-9A-Za-z.+-]{1,64}$/.test(version) ? version : null,
+    format: Number.isSafeInteger(format) && format >= 1 ? format : 1,
+  };
+}
 
 // ---- The app ------------------------------------------------------------------
 
@@ -218,9 +166,10 @@ export function createApp(options: AppOptions): App {
   const now = options.now ?? Date.now;
   const enrollToken = options.enrollToken || null;
   const limiter = new RateLimiter(now);
+  const f2 = createFormat2({ db, now });
 
   const getVault = (vaultId: string): VaultRow | null =>
-    db.query<VaultRow, [string]>("SELECT id, epoch, head, pruned_rev FROM vaults WHERE id = ?").get(vaultId);
+    db.query<VaultRow, [string]>("SELECT id, epoch, head, pruned_rev, format FROM vaults WHERE id = ?").get(vaultId);
 
   const requireVault = (vaultId: string): VaultRow =>
     getVault(vaultId) ?? fail(404, "not_found", "No such vault.");
@@ -279,8 +228,19 @@ export function createApp(options: AppOptions): App {
     const spend = checkSignature(request, pathAndQuery, body, row.sign_pub);
     limiter.hit(`device:${vaultId}:${row.id}`, RATE.perDevice.limit, RATE.perDevice.windowMs);
     spend();
-    db.query("UPDATE devices SET last_seen = ? WHERE vault_id = ? AND id = ?").run(now(), vaultId, row.id);
-    return row;
+    const facts = clientFacts(request);
+    db.query("UPDATE devices SET last_seen = ?, kerstel_version = ?, sync_format = ? WHERE vault_id = ? AND id = ?").run(
+      now(),
+      facts.version,
+      facts.format,
+      vaultId,
+      row.id,
+    );
+    // Plan decision 4: a client that can't read format 2 is told why, rather than failing to open every record.
+    if (facts.format < 2 && getVault(vaultId)?.format === 2) {
+      fail(409, "format_upgraded", "This vault now uses a newer sync format. Update Kerstel on this device, then sync again.");
+    }
+    return { ...row, kerstel_version: facts.version, sync_format: facts.format };
   }
 
   // ---- Handlers ----
@@ -293,6 +253,9 @@ export function createApp(options: AppOptions): App {
     const vaultId = id(body.vaultId, "vaultId");
     const first = device(body.device, "device");
     const sealedKey = sealed(body.sealedKey, "sealedKey", LIMITS.sealedBytes);
+    const format = body.format === undefined ? 1 : body.format;
+    if (format !== 1 && format !== 2) fail(400, "bad_request", "format must be 1 or 2.");
+    const facts = clientFacts(request);
     if (request.headers.get(HEADERS.device) !== first.id) {
       fail(401, "unauthorized", "Kerstel-Device must be the vault's first device.");
     }
@@ -304,14 +267,16 @@ export function createApp(options: AppOptions): App {
       const t = now();
       db.query("INSERT INTO vaults (id, epoch, head, pruned_rev, created_at) VALUES (?, 1, 0, 0, ?)").run(vaultId, t);
       db.query(
-        "INSERT INTO devices (vault_id, id, sign_pub, enc_pub, sealed_name, added_at, added_by, last_seen) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-      ).run(vaultId, first.id, first.signPub, first.encPub, first.sealedName, t, t);
+        "INSERT INTO devices (vault_id, id, sign_pub, enc_pub, sealed_name, added_at, added_by, last_seen, kerstel_version, sync_format) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+      ).run(vaultId, first.id, first.signPub, first.encPub, first.sealedName, t, t, facts.version, facts.format);
       db.query("INSERT INTO sealed_keys (vault_id, device_id, epoch, sealed) VALUES (?, ?, 1, ?)").run(vaultId, first.id, sealedKey);
+      if (format === 2) f2.initVault(vaultId, first, body);
     })();
     return json(201, { epoch: 1, head: 0 });
   }
 
-  function pull(vaultId: string, url: URL): Response {
+  function pull(caller: DeviceRow, url: URL): Response {
+    const vaultId = caller.vault_id;
     const since = count(Number(url.searchParams.get("since") ?? "0"), "since");
     const full = url.searchParams.get("full") === "1";
     const requested = url.searchParams.get("limit");
@@ -321,6 +286,7 @@ export function createApp(options: AppOptions): App {
     if (!full && since > 0 && since < vault.pruned_rev) {
       fail(409, "full_pull_required", "This device is too far behind. Pull the whole vault again (full=1).");
     }
+    if (vault.format === 2) return f2.pull(caller, since, limit, vault.head, vault.epoch);
     const rows = db
       .query<RecordOut, [string, number, number]>(
         "SELECT id, rev, blob FROM records WHERE vault_id = ? AND rev > ? ORDER BY rev LIMIT ?",
@@ -331,7 +297,9 @@ export function createApp(options: AppOptions): App {
     return json(200, out);
   }
 
-  function push(vaultId: string, body: Json): Response {
+  function push(caller: DeviceRow, body: Json): Response {
+    const vaultId = caller.vault_id;
+    if (requireVault(vaultId).format === 2) return f2.push(caller, body);
     const epoch = count(body.epoch, "epoch");
     const records = array(body.records, "records", 1000).map((value, i) => {
       const r = object(value, `records[${i}]`);
@@ -389,6 +357,7 @@ export function createApp(options: AppOptions): App {
   }
 
   function keys(caller: DeviceRow): Response {
+    if (requireVault(caller.vault_id).format === 2) return f2.keys(caller);
     const row = db
       .query<{ epoch: number; sealed: string }, [string, string]>(
         "SELECT epoch, sealed FROM sealed_keys WHERE vault_id = ? AND device_id = ?",
@@ -415,9 +384,8 @@ export function createApp(options: AppOptions): App {
       const vault = requireVault(vaultId);
       if (epoch !== vault.epoch) fail(409, "epoch_mismatch", `The vault is at key epoch ${vault.epoch}.`);
       const devices = listDevices(vaultId);
-      if (devices.length >= LIMITS.devicesPerVault) {
-        fail(409, "vault_full", `A vault holds at most ${LIMITS.devicesPerVault} devices.`);
-      }
+      const most = vault.format === 2 ? LIMITS.devicesPerVaultV2 : LIMITS.devicesPerVault;
+      if (devices.length >= most) fail(409, "vault_full", `A vault holds at most ${most} devices.`);
       if (devices.some((d) => d.id === added.id)) fail(409, "exists", "That device is already in this vault.");
       if (pairingId !== null) {
         const slot = getPairing(pairingId);
@@ -436,12 +404,13 @@ export function createApp(options: AppOptions): App {
         epoch,
         sealedKey,
       );
+      if (vault.format === 2) f2.addDevice(caller, added, body);
       return getDevice(vaultId, added.id)!;
     })();
     return json(201, deviceOut(row));
   }
 
-  function removeSelf(caller: DeviceRow, deviceId: string): Response {
+  function removeSelf(caller: DeviceRow, deviceId: string, body: () => Json): Response {
     if (deviceId !== caller.id) {
       fail(403, "forbidden", "A device can only remove itself here. Removing another device replaces the sync key: POST /epochs.");
     }
@@ -449,6 +418,7 @@ export function createApp(options: AppOptions): App {
       if (listDevices(caller.vault_id).length <= 1) {
         fail(409, "last_device", "This is the vault's last device. Delete the vault instead.");
       }
+      if (requireVault(caller.vault_id).format === 2) f2.removeSelf(caller, body());
       db.query("DELETE FROM devices WHERE vault_id = ? AND id = ?").run(caller.vault_id, caller.id);
     })();
     return empty();
@@ -457,24 +427,31 @@ export function createApp(options: AppOptions): App {
   function rotate(caller: DeviceRow, body: Json): Response {
     const epoch = count(body.epoch, "epoch");
     const baseRevision = count(body.baseRevision, "baseRevision");
-    const removeDevices = array(body.removeDevices, "removeDevices", LIMITS.devicesPerVault).map((v, i) => id(v, `removeDevices[${i}]`));
+    const v2 = body.format === 2;
+    const removeDevices = array(body.removeDevices, "removeDevices", LIMITS.devicesPerVaultV2).map((v, i) => id(v, `removeDevices[${i}]`));
     unique(removeDevices, "removeDevices");
     const sealedNames = Object.entries(object(body.sealedNames, "sealedNames")).map(([deviceId, value]) => ({
       deviceId: id(deviceId, "sealedNames key"),
       sealed: sealed(value, `sealedNames.${deviceId}`, LIMITS.sealedBytes),
     }));
-    const sealedKeys = object(body.sealedKeys, "sealedKeys");
+    // Format 2 checks its own keys and records, against the access list it brings.
+    const sealedKeys = v2 ? {} : object(body.sealedKeys, "sealedKeys");
     const keyed = Object.entries(sealedKeys).map(([deviceId, value]) => ({
       deviceId: id(deviceId, "sealedKeys key"),
       sealed: sealed(value, `sealedKeys.${deviceId}`, LIMITS.sealedBytes),
     }));
     let bytes = 0;
-    const records = array(body.records, "records", LIMITS.recordsPerVault).map((value, i) => {
+    const records = (v2 ? [] : array(body.records, "records", LIMITS.recordsPerVault)).map((value, i) => {
       const r = object(value, `records[${i}]`);
       const blob = sealed(r.blob, `records[${i}].blob`, LIMITS.recordBytes);
       bytes += base64urlBytes(blob);
       return { id: id(r.id, `records[${i}].id`), blob };
     });
+    if (v2) {
+      for (const r of array(body.records, "records", LIMITS.recordsPerVault)) {
+        bytes += Math.max(0, base64urlBytes((r as Json | null)?.blob));
+      }
+    }
     unique(
       records.map((r) => r.id),
       "records",
@@ -496,8 +473,9 @@ export function createApp(options: AppOptions): App {
       const current = new Set(listDevices(vaultId).map((d) => d.id));
       for (const r of removeDevices) if (!current.has(r)) fail(404, "not_found", `Device ${r} is not in this vault.`);
       const remaining = [...current].filter((d) => !removeDevices.includes(d)).sort();
+      if (vault.format === 2 && !v2) fail(400, "bad_request", "This vault uses sync format 2: a rotation must too.");
       const sealedFor = keyed.map((k) => k.deviceId).sort();
-      if (remaining.length !== sealedFor.length || remaining.some((d, i) => d !== sealedFor[i])) {
+      if (!v2 && (remaining.length !== sealedFor.length || remaining.some((d, i) => d !== sealedFor[i]))) {
         fail(400, "bad_request", "sealedKeys must hold exactly one key for every device that stays.");
       }
       const namedFor = sealedNames.map((n) => n.deviceId).sort();
@@ -509,16 +487,27 @@ export function createApp(options: AppOptions): App {
       let head = before;
       const t = now();
       db.query("DELETE FROM records WHERE vault_id = ?").run(vaultId);
-      const insert = db.query("INSERT INTO records (vault_id, id, rev, blob, size, updated_at) VALUES (?, ?, ?, ?, ?, ?)");
-      for (const r of records) insert.run(vaultId, r.id, ++head, r.blob, base64urlBytes(r.blob), t);
+      if (v2) {
+        const insert = db.query(
+          "INSERT INTO records (vault_id, id, rev, blob, size, updated_at, slice_id, slice_epoch, gone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        );
+        f2.rotate(caller, body, vault, remaining, epoch, (r) =>
+          insert.run(vaultId, r.id, ++head, r.blob, base64urlBytes(r.blob), t, r.slice, r.sliceEpoch),
+        );
+      } else {
+        const insert = db.query("INSERT INTO records (vault_id, id, rev, blob, size, updated_at) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const r of records) insert.run(vaultId, r.id, ++head, r.blob, base64urlBytes(r.blob), t);
+      }
       const removeDevice = db.query("DELETE FROM devices WHERE vault_id = ? AND id = ?");
       for (const r of removeDevices) removeDevice.run(vaultId, r);
       // Names are sealed with the sync key, so they move to the new one with it.
       const rename = db.query("UPDATE devices SET sealed_name = ? WHERE vault_id = ? AND id = ?");
       for (const n of sealedNames) rename.run(n.sealed, vaultId, n.deviceId);
-      db.query("DELETE FROM sealed_keys WHERE vault_id = ?").run(vaultId);
-      const insertKey = db.query("INSERT INTO sealed_keys (vault_id, device_id, epoch, sealed) VALUES (?, ?, ?, ?)");
-      for (const k of keyed) insertKey.run(vaultId, k.deviceId, epoch, k.sealed);
+      if (!v2) {
+        db.query("DELETE FROM sealed_keys WHERE vault_id = ?").run(vaultId);
+        const insertKey = db.query("INSERT INTO sealed_keys (vault_id, device_id, epoch, sealed) VALUES (?, ?, ?, ?)");
+        for (const k of keyed) insertKey.run(vaultId, k.deviceId, epoch, k.sealed);
+      }
       // A code issued under the old key would hand the new device a key that no longer opens anything.
       db.query("DELETE FROM pairings WHERE vault_id = ?").run(vaultId);
       // Every cursor from before the rotation points at record IDs that no longer exist.
@@ -529,6 +518,7 @@ export function createApp(options: AppOptions): App {
   }
 
   function openPairing(caller: DeviceRow, body: Json): Response {
+    ownerOnly(caller);
     const pairingId = id(body.pairingId, "pairingId");
     const expiresAt = now() + TIMING.pairingTtlMs;
     db.transaction(() => {
@@ -551,12 +541,14 @@ export function createApp(options: AppOptions): App {
   }
 
   function readPairing(caller: DeviceRow, pairingId: string): Response {
+    ownerOnly(caller);
     const slot = getPairing(pairingId);
     if (!slot || slot.vault_id !== caller.vault_id) fail(404, "not_found", "The pairing code expired or does not exist.");
     return json(200, { payload: slot!.payload, expiresAt: slot!.expires_at });
   }
 
   function closePairing(caller: DeviceRow, pairingId: string): Response {
+    ownerOnly(caller);
     db.query("DELETE FROM pairings WHERE id = ? AND vault_id = ?").run(pairingId, caller.vault_id);
     return empty();
   }
@@ -584,7 +576,13 @@ export function createApp(options: AppOptions): App {
     );
   }
 
+  /** Format 2 leaves vault-wide changes to owners (spec §7). */
+  function ownerOnly(caller: DeviceRow): void {
+    if (requireVault(caller.vault_id).format === 2) f2.owner(caller);
+  }
+
   function deleteVault(caller: DeviceRow): Response {
+    ownerOnly(caller);
     db.query("DELETE FROM vaults WHERE id = ?").run(caller.vault_id);
     return empty();
   }
@@ -615,7 +613,7 @@ export function createApp(options: AppOptions): App {
     const [a, b, c, d] = parts;
 
     if (method === "GET" && a === "health" && parts.length === 1) {
-      return json(200, { ok: true, version, protocol: 1 });
+      return json(200, { ok: true, version, protocol: 1, formats: SYNC_FORMATS });
     }
 
     // Public data: a device fetches it to check the key against its pin, then
@@ -639,15 +637,23 @@ export function createApp(options: AppOptions): App {
       const caller = authenticate(request, b, pathAndQuery, raw);
       if (parts.length === 2 && method === "DELETE") return deleteVault(caller);
       if (parts.length === 3 && c === "records") {
-        if (method === "GET") return pull(b, url);
-        if (method === "POST") return push(b, parse());
+        if (method === "GET") return pull(caller, url);
+        if (method === "POST") return push(caller, parse());
       }
       if (parts.length === 3 && c === "keys" && method === "GET") return keys(caller);
       if (parts.length === 3 && c === "devices") {
         if (method === "GET") return json(200, { devices: listDevices(b).map(deviceOut) });
         if (method === "POST") return addDevice(caller, parse());
       }
-      if (parts.length === 4 && c === "devices" && isId(d) && method === "DELETE") return removeSelf(caller, d);
+      if (parts.length === 4 && c === "devices" && isId(d) && method === "DELETE") return removeSelf(caller, d, parse);
+      if (requireVault(b).format === 2) {
+        if (parts.length === 3 && c === "slices" && method === "POST") return f2.createSlices(caller, parse());
+        if (parts.length === 3 && c === "access-lists" && method === "GET") return f2.accessLists(caller, url);
+        if (parts.length === 3 && c === "directory") {
+          if (method === "GET") return f2.readDirectory(caller);
+          if (method === "PUT") return f2.writeDirectory(caller, parse());
+        }
+      }
       if (parts.length === 3 && c === "epochs" && method === "POST") return rotate(caller, parse());
       if (parts.length === 3 && c === "pairings" && method === "POST") return openPairing(caller, parse());
       if (parts.length === 4 && c === "pairings" && isId(d)) {
@@ -688,11 +694,11 @@ export function createApp(options: AppOptions): App {
       db.transaction(() => {
         const pruned = db
           .query<{ vault_id: string; rev: number }, [number]>(
-            "SELECT vault_id, MAX(rev) AS rev FROM records WHERE blob IS NULL AND updated_at < ? GROUP BY vault_id",
+            "SELECT vault_id, MAX(rev) AS rev FROM records WHERE (blob IS NULL OR gone = 1) AND updated_at < ? GROUP BY vault_id",
           )
           .all(cutoff);
         for (const p of pruned) {
-          db.query("DELETE FROM records WHERE vault_id = ? AND blob IS NULL AND updated_at < ?").run(p.vault_id, cutoff);
+          db.query("DELETE FROM records WHERE vault_id = ? AND (blob IS NULL OR gone = 1) AND updated_at < ?").run(p.vault_id, cutoff);
           db.query("UPDATE vaults SET pruned_rev = MAX(pruned_rev, ?) WHERE id = ?").run(p.rev, p.vault_id);
         }
       })();
@@ -701,13 +707,3 @@ export function createApp(options: AppOptions): App {
   };
 }
 
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json", "cache-control": "no-store" },
-  });
-}
-
-function empty(): Response {
-  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
-}

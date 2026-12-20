@@ -149,7 +149,7 @@ A JSON document with a version number, the SHA-256 of the previous version, and 
 - **Only an owner signs a new version,** and only an owner listed in the previous version. A device accepts version *n + 1* only with a valid owner signature from version *n*, and never accepts a version lower than the highest it has seen.
 - **It is signed, not encrypted.** It holds random IDs, public keys and flags, no names. The server reads it so it can refuse what the list doesn't allow (§9). That is a first check only. Devices are the real check, since a hostile server could skip its own.
 - **The server keeps every version,** so a device that missed some can check the chain from the last version it trusts.
-- **The first version** is signed by the device that creates the vault, or by the device that upgrades an existing vault (§11). On upgrade, every device accepts version 1 only from a device whose keys match its verified sealed name under the old sync key (sync spec §4). That carries today's trust forward.
+- **The first version** is signed by the device that creates the vault, or by the device that upgrades an existing vault (§11). On upgrade, every device accepts version 1 only from a device whose keys match its verified sealed name under the old sync key (sync spec §4). That carries today's trust forward. The upgrading device also sends an HMAC under the old sync key over the vault ID, the new epoch and the hash of version 1, which the server keeps and returns from `GET /keys`; a device still on format 1 checks it before it trusts version 1, so only a device that held the old key can start the chain.
 - **A new device or machine** learns the current list's hash in its pairing confirmation, which is bound to the pairing secret (sync spec §7.1). So it starts from a list the owner vouched for, not one the server picked.
 
 ### 7.2 Signed records
@@ -250,10 +250,10 @@ Every removal ends with what Kerstel can't do: `prod-1 could read 12 keys in mya
 
 ## 9. The server
 
-- **New tables:** `slices(vault_id, id, epoch)`; `sealed_keys` keyed by `(vault_id, device_id, slice_id)` plus one row per owner for the directory key; `access_lists(vault_id, version, body, signer, signature)`; and `records` gains `slice_id` and `slice_epoch`.
+- **New tables:** `slices(vault_id, id, epoch, sealed_name)`; `slice_keys` keyed by `(vault_id, device_id, slice_id)`, while `sealed_keys` keeps one row per owner for the directory key; `access_lists(vault_id, version, body, signer, signature)`; `directories(vault_id, rev, blob)` for the sealed environment list; and `records` gains `slice_id`, `slice_epoch` and `gone`, the writer's mark that a record is a deletion, so old ones can be pruned. `vaults` gains `format` (1 or 2).
 - **Pull** returns only records in slices the device's grants cover, and **push** accepts records only in slices it may write, per the latest access list. Clients don't rely on either.
 - **A rotation** names slices instead of the whole vault. A whole-vault rotation (removing one of your devices) rotates every slice and the directory key at once.
-- **Every request** carries `Kerstel-Version`, which the server stores per device, so `ks machine ls` can show versions and the upgrade can wait for every device (§11).
+- **Every request** carries `Kerstel-Version` and `Kerstel-Sync-Format`, which the server stores per device. `ks machine ls` shows the version, and the upgrade waits until every device speaks format 2 (§11). A format-2 vault answers a client that doesn't with 409 `format_upgraded`, which tells it to update. `GET /v1/health` lists the formats the server speaks.
 - **Limits:** 128 devices per vault, of which at most 32 are owners, and 2,000 slices. Other limits stay as in sync spec §9.2. *(My call; the builder may tune them.)*
 - **What the server now also sees:** how many slices a vault has; which device can read or write which slice, by random ID; which slice each record belongs to; each device's role, end time and `noReveal` flag; and each device's Kerstel version. It still never sees a scope, environment, key or device name.
 
