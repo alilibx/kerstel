@@ -55,12 +55,13 @@
 <span class="release-date release-unreleased">In development</span>
 </div>
 <details class="release-details">
-<summary><span class="release-count">7 changes</span></summary>
+<summary><span class="release-count">8 changes</span></summary>
 <div class="release-body">
 <section class="change-group change-added"><h3 class="change-type">Added</h3><ul>
 <li>Tabs in Kerstel Terminal. ⌘T (Ctrl+Shift+T on Linux) opens a tab in the folder you&#39;re in, and ⌘W (Ctrl+Shift+W) closes it. Switch tabs with ⌘1 to ⌘9 (Ctrl+Shift+1 to 9), ⌘⇧] and ⌘⇧[ (Ctrl+PgDn and Ctrl+PgUp), or Ctrl+Tab. From two tabs on, the top bar shows them, with the branch on the tab in view. Drag a tab to move it, and double-click it or use <strong>Rename tab…</strong> in the palette to name it. A program&#39;s own title, such as vim&#39;s or ssh&#39;s, names its tab while it runs, and a dot marks a tab whose command finished while you were elsewhere. The command palette lists your open tabs, and ⌘⇧P (Ctrl+Shift+P) opens it too. On macOS the app has its own menus, and ⌘W closes the tab, not the window. The key hints show <strong>New tab</strong> where they showed <strong>Tab Complete</strong>.</li>
 <li>More than one Kerstel Terminal window. ⌘N (Ctrl+Shift+N on Linux) opens a window in the folder you&#39;re in, the size of the one you&#39;re in. Each window has its own tabs, and closing a window ends its shells, and only those. On macOS the Window menu lists your open windows.</li>
 <li>Split panes in Kerstel Terminal. ⌘D (Ctrl+Shift+O on Linux) splits the pane you&#39;re in to the right, and ⌘⇧D (Ctrl+Shift+E) splits it down, with the new pane in the same folder. Move between panes with ⌘⌥ and the arrows (Ctrl+Alt and the arrows), or ⌘] and ⌘[ (Ctrl+Shift+] and [), or click one. Drag the line between two panes to resize them, or press ⌘⌃ and an arrow (Ctrl+Shift+Alt and an arrow). ⌘⇧↩ (Ctrl+Shift+Enter) zooms a pane to fill the tab until you press it again, and ⌘W closes the pane you&#39;re in. Panes you&#39;re not typing in are dimmed a little. The key hints show <strong>Split</strong> where they showed <strong>History</strong>.</li>
+<li>Find in Kerstel Terminal. ⌘F (Ctrl+Shift+F on Linux) opens a find bar at the top right of the pane you&#39;re in. It highlights every match as you type, shows a count such as &quot;3 of 12&quot;, and has buttons to match case or use a regular expression. Enter or ⌘G goes to the next match, and Shift+Enter or ⌘⇧G to the previous one. Esc closes it. Text you&#39;ve selected on one line is searched for straight away.</li>
 </ul></section>
 <section class="change-group change-fixed"><h3 class="change-type">Fixed</h3><ul>
 <li>Kerstel Terminal no longer freezes when you paste a lot of text into a program that isn&#39;t reading its input. The paste arrives once the program reads it.</li>

@@ -63,10 +63,17 @@ Branch `feat/terminal-tabs`.
   - The 12-column by 4-row minimum is measured from the focused pane's cell size and passed in as a share of the tab.
   - Each tab is a `.tabview` element of nested flex boxes, with 1px dividers that have a wider grab area, dragged with pointer capture.
   - Zoom is CSS only: the zoomed pane and the splits around it get `.zoompath`, and everything else is hidden, so no terminal is detached.
-  - Each pane keeps its own padding, as `content-box`, so the fit addon measures the inside.
+  - Panes and dividers take no room beyond their share, so the drawn sizes match the layout. A pane has no padding, and its terminal is inset inside it. A divider is a zero-width flex item whose line is drawn with `::after`.
+  - Along a split's own axis, its minimum is the largest of each child's minimum divided by its share, because a split shrinks its children in proportion.
   - A pane's element is blurred before the layout is rebuilt, because moving a focused terminal doesn't blur it.
-- **Find and links (#148, #149):**
-  - vendor `@xterm/addon-search` and `@xterm/addon-web-links`;
+- **Find (#148):** a PR of its own.
+  - Vendor `@xterm/addon-search` 0.15.0, the release that matches xterm 5.5. Each pane loads it.
+  - The window has one find bar, which moves into the focused pane while open and closes when the focus moves to another pane, tab or a closed pane.
+  - Typing searches incrementally with decorations, so every match is highlighted and `onDidChangeResults` gives the count.
+  - A bad regular expression shows "Bad pattern" in place of the count.
+  - On macOS, the Edit menu gains Find…, Find Next and Find Previous.
+- **Links (#149):**
+  - vendor `@xterm/addon-web-links`;
   - add `tauri-plugin-opener` with a scope of `http`, `https` and paths;
   - a link provider that checks paths through a Rust `paths_exist` command.
 - **Blocks (#150):** keep per-pane arrays of prompt and output-start markers from OSC 133 A and C, and read lines through `buffer.getLine`.

@@ -42,6 +42,7 @@
       fontSize,
       onChange: () => renderBar(),
       onFocus: (pane) => focusPane(pane),
+      onFindResults,
       onKey: (e) => appShortcut(e),
       toast,
       onCommandDone: (pane, cmd, code) => {
@@ -68,6 +69,7 @@
 
   function showActive() {
     const tab = tabs.active;
+    if (findPane && findPane !== active()) closeFind(false);
     for (const t of tabs.tabs) t.el.hidden = t !== tab;
     if (!tab) return;
     for (const p of tab.layout.panes()) p.refit();
@@ -88,6 +90,7 @@
   function closeTab(id = tabs.activeId) {
     const tab = tabs.remove(id);
     if (!tab) return;
+    if (tab.layout.has(findPane)) closeFind(false);
     for (const p of tab.layout.panes()) p.dispose();
     tab.el.remove();
     if (!tabs.length) { appWindow.close().catch(() => {}); return; }
@@ -100,6 +103,7 @@
     const pane = active();
     if (!tab || !pane) return;
     if (tab.layout.size === 1) { closeTab(tab.id); return; }
+    if (pane === findPane) closeFind(false);
     tab.layout.remove(pane);
     pane.dispose();
     renderLayout(tab);
@@ -211,6 +215,7 @@
     flash("split");
     measureMin(tab);
     if (!tab.layout.canSplit(pane, side)) { toast("There isn't room to split this pane."); return; }
+    closeFind(false); // the new pane takes the focus
     const fresh = newPane(pane.cwd || home || "/", tab.el);
     tab.layout.split(pane, side, fresh);
     renderLayout(tab);
@@ -223,6 +228,8 @@
   function focusPane(pane) {
     const tab = tabOf(pane);
     if (!tab || tab !== tabs.active) return;
+    // Before the early return: a split has already moved the layout's focus here.
+    if (findPane && findPane !== pane) closeFind(false);
     if (tab.layout.focused === pane) return;
     tab.layout.focus(pane);
     paintLayout(tab);
@@ -233,6 +240,7 @@
   function goToPane(pane) {
     const tab = tabs.active;
     if (!tab || !pane) return;
+    if (findPane && findPane !== pane) closeFind(false);
     tab.layout.focus(pane);
     paintLayout(tab);
     pane.focus();
@@ -381,6 +389,90 @@
     if (tab) openRename(tab);
   });
 
+  // ---------- find in scrollback ----------
+  // One find bar per window. It sits at the top right of the pane it searches,
+  // and closes when the focus moves to another pane.
+  const findBar = $("find"), findIn = $("findIn"), findCount = $("findCount");
+  const findOpts = { caseSensitive: false, regex: false };
+  let findPane = null;
+
+  function openFind() {
+    const pane = active();
+    if (!pane) return;
+    if (findPane && findPane !== pane) closeFind(false);
+    findPane = pane;
+    pane.el.append(findBar);
+    findBar.hidden = false;
+    const picked = pane.selection();
+    if (picked && !picked.includes("\n")) findIn.value = picked;
+    findIn.focus();
+    findIn.select();
+    if (findIn.value) runFind({ incremental: true });
+  }
+
+  function closeFind(refocus = true) {
+    const pane = findPane;
+    if (!pane) return;
+    findPane = null;
+    pane.clearFind();
+    findBar.hidden = true;
+    document.body.append(findBar); // out of the pane, which may be about to go
+    showCount("");
+    if (refocus) pane.focus();
+  }
+
+  /** ⌘G and ⌘⇧G: the next or previous match, or open the bar when it is closed. */
+  function findAgain(back) {
+    if (findPane && findIn.value) runFind({ back });
+    else openFind();
+  }
+
+  function runFind({ back = false, incremental = false } = {}) {
+    if (!findPane) return;
+    const query = findIn.value;
+    if (!query) { findPane.clearFind(); showCount(""); return; }
+    try {
+      if (!findPane.find(query, { ...findOpts, back, incremental })) showCount("No matches");
+    } catch {
+      findPane.clearFind();
+      showCount("Bad pattern", "bad");
+    }
+  }
+
+  function showCount(text, kind = "") {
+    findCount.textContent = text;
+    findCount.className = "findcount " + kind;
+  }
+
+  function onFindResults(pane, { resultIndex, resultCount }) {
+    if (pane !== findPane || !findIn.value) return;
+    if (!resultCount) showCount("No matches");
+    else if (resultIndex >= 0) showCount(`${resultIndex + 1} of ${resultCount}`);
+    else showCount(`${resultCount} matches`);
+  }
+
+  findIn.addEventListener("input", () => runFind({ incremental: true }));
+  findIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); runFind({ back: e.shiftKey }); }
+  });
+  // Esc closes the bar from any of its controls, not only the input.
+  findBar.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeFind(); }
+  });
+  for (const [id, key] of [["findCase", "caseSensitive"], ["findRegex", "regex"]]) {
+    const b = $(id);
+    b.addEventListener("click", () => {
+      findOpts[key] = !findOpts[key];
+      b.setAttribute("aria-pressed", String(findOpts[key]));
+      runFind({ incremental: true });
+    });
+  }
+  $("findPrevBtn").addEventListener("click", () => runFind({ back: true }));
+  $("findNextBtn").addEventListener("click", () => runFind());
+  $("findClose").addEventListener("click", () => closeFind());
+  // The buttons leave the focus in the input, so typing carries on.
+  findBar.addEventListener("mousedown", (e) => { if (e.target !== findIn) e.preventDefault(); });
+
   // ---------- window actions ----------
   const modLabel = isMac ? "⌘" : "Ctrl⇧";
   document.querySelectorAll("kbd[data-mod]").forEach((k) => (k.textContent = modLabel + k.textContent));
@@ -432,6 +524,9 @@
     nextPane: () => goToPane(tabs.active?.layout.step(1)),
     prevPane: () => goToPane(tabs.active?.layout.step(-1)),
     zoomPane,
+    find: openFind,
+    findNext: () => findAgain(false),
+    findPrev: () => findAgain(true),
     nextTab: () => activate(tabs.step(1)),
     prevTab: () => activate(tabs.step(-1)),
     renameTab: () => tabs.active && openRename(tabs.active),
@@ -449,10 +544,12 @@
   const CHORDS = isMac
     ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
         newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[",
+        find: "⌘F", findNext: "⌘G", findPrev: "⌘⇧G",
         splitRight: "⌘D", splitDown: "⌘⇧D", nextPane: "⌘]", prevPane: "⌘[", zoomPane: "⌘⇧↩",
         focusLeft: "⌘⌥←", focusRight: "⌘⌥→", focusUp: "⌘⌥↑", focusDown: "⌘⌥↓" }
     : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
         newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp",
+        find: "Ctrl⇧F",
         splitRight: "Ctrl⇧O", splitDown: "Ctrl⇧E", nextPane: "Ctrl⇧]", prevPane: "Ctrl⇧[", zoomPane: "Ctrl⇧↩",
         focusLeft: "Ctrl⌥←", focusRight: "Ctrl⌥→", focusUp: "Ctrl⌥↑", focusDown: "Ctrl⌥↓" };
   document.querySelectorAll("kbd[data-chord]").forEach((k) => (k.textContent = CHORDS[k.dataset.chord]));
@@ -497,6 +594,7 @@
     if (!shifted && c === "BracketLeft") return "prevPane";
     if (shifted) {
       if (k === "d") return "splitDown";
+      if (k === "g") return "findPrev";
       if (c === "BracketRight") return "nextTab";
       if (c === "BracketLeft") return "prevTab";
       if (k === "p") return "palette";
@@ -514,6 +612,8 @@
       case "t": return "newTab";
       case "n": return "newWindow";
       case "w": return "close";
+      case "f": return "find";
+      case "g": return isMac ? "findNext" : null;
       case "d": return isMac ? "splitRight" : null;
       case "o": return isMac ? null : "splitRight";
       case "e": return isMac ? null : "splitDown";
@@ -538,7 +638,7 @@
   // Keys typed outside a terminal (the tab strip, the Kerstel panel) still switch
   // and open tabs. Clearing, copying and pasting stay with the focused field.
   const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "newWindow", "close", "nextTab", "prevTab",
-    "splitRight", "splitDown", "nextPane", "prevPane", "zoomPane",
+    "splitRight", "splitDown", "nextPane", "prevPane", "zoomPane", "find", "findNext", "findPrev",
     "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9"]);
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.(".xterm") || e.target === palIn) return;
@@ -555,6 +655,7 @@
   const pal = $("pal"), palIn = $("palIn"), palList = $("palList");
   const PALETTE_ACTIONS = [
     ["New tab", "newTab"], ["New window", "newWindow"], ["Close", "close"], ["Next tab", "nextTab"], ["Previous tab", "prevTab"],
+    ["Find…", "find"],
     ["Split right", "splitRight"], ["Split down", "splitDown"],
     ["Next pane", "nextPane", null, true], ["Previous pane", "prevPane", null, true], ["Zoom pane", "zoomPane", null, true],
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
