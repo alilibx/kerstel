@@ -85,7 +85,8 @@ Branch `feat/terminal-tabs`.
   - A file that runs something (an app, a script or launcher by its extension, or the executable bit) is revealed in its folder, not opened.
   - The app checks the modifier (⌘ on macOS, Ctrl on Linux) before asking Rust. After 450 ms of hovering, a tooltip shows the hint, plus the target when an OSC 8 link's text differs from it.
 - **Blocks (#150):**
-  - Each pane keeps a marker at every prompt (OSC 133 A). Each finished command keeps markers for its command line (OSC 6973), its output start (C) and the cursor's line and column at its end (D).
+  - Each pane keeps a marker at every prompt (OSC 133 A). Each finished command keeps markers for its command line (OSC 6973), its output start (C) and the cursor's line at its end (D), with the number of characters of output on that line. A character count survives the line rewrapping on a resize, where a column would not.
+  - Block output is read from the normal screen, and selecting output or jumping between prompts does nothing while a full-screen program has the alternate one.
   - Markers that scroll out of the scrollback are dropped. There are at most 2000 prompts and 500 commands per pane.
   - `ui/blocks.js` has the pure parts, tested with `bun test`:
     - the output range: it ends on the line before the cursor, or at the cursor's column when the output didn't end with a newline, since the prompt then shares that line;
@@ -94,7 +95,10 @@ Branch `feat/terminal-tabs`.
   - The ✓/✕ decoration's mark takes clicks (its `mousedown` is stopped so xterm doesn't start a selection) and copies that command's output.
   - ⌘⇧A selects with `selectLines`, or with `select` when it has to stop before the prompt.
   - The clipboard is one `arboard::Clipboard` kept for the life of the app, because on X11 the app serves its own copies and a dropped clipboard loses them.
-- **Close prompt (#151):** `pty_foreground(id) -> Option<String>` through `process_group_leader()`, compared with the child's pid. The name comes from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`).
+- **Close prompt (#151):**
+  - Each session keeps the shell's pid. `pty_running(ids?) -> Vec<String>` compares each PTY's `process_group_leader()` (`tcgetpgrp`) with it and names the rest, from `/proc/<pid>/comm` on Linux and `proc_name` on macOS (`libc`), leaving out `less`, `man`, `top` and `htop`. Without `ids` it covers every window, for quitting. A Rust test runs `sleep` under an interactive bash, and a copy of `sleep` named `less`.
+  - `ui/ask.js` words the question, tested with `bun test`. `mayClose(panes, where)` in `app.js` asks it, one question at a time, and `closePane`, `closeTab` and the window's `onCloseRequested` wait for it. The capability adds `core:window:allow-destroy`, which `onCloseRequested` needs to close the window after asking.
+  - On macOS, Quit in the app menu is a custom `quit` item sent to the focused window (or any window), which asks and then calls `quit_app`.
 - **Notifications (#152):** `tauri-plugin-notification`. The first notification asks for permission.
 - **Restore (#153):** `session.json` through Rust `session_load` and `session_save`, saved after a 2 s debounce.
 - **Drop (#154):** Tauri's `onDragDropEvent`, with POSIX single-quote escaping.

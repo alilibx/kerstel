@@ -95,6 +95,13 @@ async fn new_window(app: AppHandle, from: WebviewWindow, cwd: Option<String>) ->
     Ok(())
 }
 
+/// Quits once the window that asked has checked nothing is running, or the
+/// user chose to quit anyway.
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 /// The app's menus on macOS. Items that act on tabs send their id to the focused
 /// window as a "menu" event, which runs the same action as the shortcut. They also
 /// replace Tauri's default menus, whose ⌘W would close the whole window.
@@ -112,7 +119,9 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::hide_others(app, None)?,
             &PredefinedMenuItem::show_all(app, None)?,
             &sep()?,
-            &PredefinedMenuItem::quit(app, None)?,
+            // Not the predefined Quit, which ends the app at once: this one asks
+            // first when a program is running (`quit` in app.js).
+            &item("quit", &format!("Quit {name}"), "CmdOrCtrl+Q")?,
         ])?,
         &Submenu::with_items(app, "Shell", true, &[
             &item("newWindow", "New Window", "CmdOrCtrl+N")?,
@@ -157,9 +166,19 @@ fn main() {
     let builder = tauri::Builder::default();
     let builder = if cfg!(target_os = "macos") {
         builder.menu(app_menu).on_menu_event(|app, event| {
-            let focused = app.webview_windows().into_values().find(|w| w.is_focused().unwrap_or(false));
-            if let Some(w) = focused {
-                let _ = app.emit_to(w.label(), "menu", event.id().0.as_str());
+            let windows = app.webview_windows();
+            let focused = windows.values().find(|w| w.is_focused().unwrap_or(false));
+            // Quitting works with no window focused, and with none open.
+            let target = match event.id().0.as_str() {
+                "quit" => focused.or_else(|| windows.values().next()),
+                _ => focused,
+            };
+            match target {
+                Some(w) => {
+                    let _ = app.emit_to(w.label(), "menu", event.id().0.as_str());
+                }
+                None if event.id().0 == "quit" => app.exit(0),
+                None => {}
             }
         })
     } else {
@@ -179,8 +198,10 @@ fn main() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::pty_running,
             pty::pty_reset_window,
             new_window,
+            quit_app,
             git_branch,
             home_dir,
             clipboard_read,

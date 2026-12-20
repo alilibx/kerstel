@@ -136,6 +136,18 @@ kbd {
 .palitem.on code { color: var(--accent); }
 .palempty { padding: 14px; color: var(--faint); font-size: 13px; }
 .palfoot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+/* The question before closing a running program */
+.askbox { padding: 18px 18px 14px; }
+.asktext { margin: 0 0 16px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.asktext b { font: 600 13px var(--mono); }
+.askbtns { display: flex; justify-content: flex-end; gap: 8px; }
+.askbtns button {
+  font: 12.5px var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 7px; padding: 6px 14px; cursor: pointer;
+}
+.askbtns button:hover { border-color: var(--mute); }
+.askbtns button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.askbtns .askok { background: var(--danger); border-color: var(--danger); color: var(--bg); font-weight: 600; }
 .palfoot kbd { height: 18px; min-width: 18px; font-size: 10px; margin-right: 4px; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

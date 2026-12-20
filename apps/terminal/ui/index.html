@@ -53,6 +53,16 @@
     </div>
   </div>
 
+  <div class="pal ask" id="ask" hidden>
+    <div class="palbox askbox" role="alertdialog" aria-modal="true" aria-labelledby="askText">
+      <p class="asktext" id="askText"></p>
+      <div class="askbtns">
+        <button type="button" id="askCancel">Cancel</button>
+        <button type="button" class="askok" id="askOk">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
   <script src="vendor/addon-search.js"></script>
@@ -60,6 +70,7 @@
   <div class="toast" id="toast" hidden></div>
 
   <script src="tabs.js"></script>
+  <script src="ask.js"></script>
   <script src="layout.js"></script>
   <script src="paths.js"></script>
   <script src="blocks.js"></script>

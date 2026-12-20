@@ -25,6 +25,8 @@ struct Session {
     /// that stops reading blocks only that thread, never the app or other sessions.
     input: Input,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The shell's process id, to tell it apart from a program it runs.
+    pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -85,6 +87,7 @@ impl Sessions {
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let killer = child.clone_killer();
+        let pid = child.process_id();
         let mut kill_unheard = child.clone_killer();
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
 
@@ -184,7 +187,7 @@ impl Sessions {
             }
         });
 
-        map.insert(id, Session { owner: owner.to_string(), master: pair.master, input, killer });
+        map.insert(id, Session { owner: owner.to_string(), master: pair.master, input, killer, pid });
         Ok(id)
     }
 
@@ -223,12 +226,65 @@ impl Sessions {
         }
     }
 
+    /// The programs running in the foreground of the sessions `ids`, or of every
+    /// session when `ids` is None, for the prompt before closing them. A shell at
+    /// its prompt, or a program that loses nothing when closed, isn't listed.
+    pub(crate) fn running(&self, ids: Option<&[u32]>) -> Vec<String> {
+        let map = self.map.lock().unwrap();
+        let mut found: Vec<(u32, String)> = map
+            .iter()
+            .filter(|(id, _)| ids.map_or(true, |ids| ids.contains(id)))
+            .filter_map(|(id, s)| s.foreground().map(|name| (*id, name)))
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, name)| name).collect()
+    }
+
     pub(crate) fn kill(&self, id: u32) {
         let session = self.map.lock().unwrap().remove(&id);
         if let Some(mut s) = session {
             let _ = s.killer.kill();
         }
     }
+}
+
+/// Programs that lose nothing when closed, so closing them never asks.
+const CLOSE_QUIETLY: &[&str] = &["less", "man", "top", "htop"];
+
+impl Session {
+    /// The name of the program in the PTY's foreground, when that isn't the shell.
+    /// The foreground process group is the one the terminal sends its input to,
+    /// and its id is the pid of the process that leads it.
+    fn foreground(&self) -> Option<String> {
+        let leader = u32::try_from(self.master.process_group_leader()?).ok()?;
+        if Some(leader) == self.pid {
+            return None;
+        }
+        // The leader can exit before the rest of its group, as in `a | b`.
+        let name = process_name(leader).unwrap_or_else(|| "a program".into());
+        (!CLOSE_QUIETLY.contains(&name.as_str())).then_some(name)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let name = comm.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: u32) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: proc_name writes at most `buf.len()` bytes and returns how many.
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_name(_pid: u32) -> Option<String> {
+    None
 }
 
 fn default_shell() -> String {
@@ -338,6 +394,13 @@ pub fn pty_resize(state: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> 
 #[tauri::command]
 pub fn pty_reset_window(window: tauri::Window, state: State<'_, Sessions>) {
     state.kill_owned_by(window.label());
+}
+
+/// The programs that closing would end, by name: in the sessions `ids`, or in
+/// every window when `ids` is left out (quitting).
+#[tauri::command]
+pub fn pty_running(state: State<'_, Sessions>, ids: Option<Vec<u32>>) -> Vec<String> {
+    state.running(ids.as_deref())
 }
 
 #[tauri::command]
@@ -472,6 +535,52 @@ mod tests {
         let (_, exit_b) = until_exit(&rx_b, Duration::from_millis(300));
         assert!(exit_b.is_none(), "the other window's shell kept running");
         sessions.kill(b);
+    }
+
+    /// Waits until `f` gives what `want` accepts, or fails after five seconds.
+    fn eventually<T: std::fmt::Debug>(what: &str, mut f: impl FnMut() -> T, want: impl Fn(&T) -> bool) -> T {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let v = f();
+            if want(&v) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "{what}: still {v:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn names_the_program_running_in_the_foreground() {
+        let dir = std::env::temp_dir().join(format!("ks-term-fg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A copy of sleep named less: a program that closes without asking.
+        std::fs::copy("/bin/sleep", dir.join("less")).unwrap();
+        let sessions = Sessions::default();
+        let mut cmd = CommandBuilder::new("bash");
+        cmd.args(["--norc", "--noprofile", "-i"]);
+        cmd.env("PS1", "$ ");
+        let (tx, _rx) = mpsc::channel();
+        let id = sessions.spawn("test", cmd, size(), move |ev| tx.send(ev).is_ok()).unwrap();
+        let running = || sessions.running(Some(&[id]));
+
+        // At its prompt, the shell itself is in the foreground.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(running().is_empty(), "a shell at its prompt asks");
+        sessions.write(id, b"sleep 30\r".to_vec()).unwrap();
+        eventually("sleep in the foreground", running, |v| v == &["sleep"]);
+        assert_eq!(sessions.running(None), vec!["sleep"], "quitting sees every session");
+        assert!(sessions.running(Some(&[id + 1])).is_empty(), "other sessions are left out");
+        sessions.write(id, vec![3]).unwrap(); // Ctrl+C
+        eventually("back at the prompt", running, |v| v.is_empty());
+
+        let less = format!("{} 30\r", dir.join("less").display());
+        sessions.write(id, less.into_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(running().is_empty(), "less closes without asking");
+
+        sessions.kill(id);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
