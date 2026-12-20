@@ -33,6 +33,16 @@
     <span class="hint hide" data-hint="toggle"><kbd data-mod>/</kbd>Hide</span>
   </footer>
 
+  <div class="find" id="find" role="search" aria-label="Find" hidden>
+    <input id="findIn" autocomplete="off" spellcheck="false" placeholder="Find">
+    <span class="findcount" id="findCount" aria-live="polite"></span>
+    <button type="button" class="findopt" id="findCase" aria-pressed="false" title="Match case">Aa</button>
+    <button type="button" class="findopt" id="findRegex" aria-pressed="false" title="Regular expression">.*</button>
+    <button type="button" class="findbtn" id="findPrevBtn" title="Previous match (Shift+Enter)">↑</button>
+    <button type="button" class="findbtn" id="findNextBtn" title="Next match (Enter)">↓</button>
+    <button type="button" class="findbtn" id="findClose" title="Close (Esc)">×</button>
+  </div>
+
   <div class="pal" id="pal" hidden>
     <div class="palbox" role="dialog" aria-label="Commands">
       <input id="palIn" autocomplete="off" spellcheck="false" placeholder="Search commands…">
@@ -43,6 +53,7 @@
 
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
+  <script src="vendor/addon-search.js"></script>
   <div class="toast" id="toast" hidden></div>
 
   <script src="tabs.js"></script>

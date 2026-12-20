@@ -13,6 +13,8 @@ adds a few quiet helpers:
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
   folder. Drag the line between panes to resize them, and zoom one to fill the tab. Panes you're
   not typing in are dimmed a little.
+- **Find**: ⌘F (Ctrl+Shift+F) searches the pane's scrollback as you type, with a match count, and
+  options to match case or use a regular expression.
 - **Command blocks**: a hairline separates each command, and every command shows its duration
   and a ✓ or ✕ with the exit code at the right.
 - **Key hints**: a row of shortcuts at the bottom that lights up as you use them.
@@ -37,6 +39,7 @@ adds a few quiet helpers:
 | Next / previous pane | ⌘] / ⌘[ | Ctrl+Shift+] / Ctrl+Shift+[ |
 | Resize the pane | ⌘⌃ arrows | Ctrl+Shift+Alt+arrows |
 | Zoom the pane   | ⌘⇧↩   | Ctrl+Shift+Enter |
+| Find, next, previous | ⌘F, ⌘G, ⌘⇧G | Ctrl+Shift+F, Enter, Shift+Enter |
 | Next / previous tab | ⌘⇧] / ⌘⇧[, Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+PgDn / Ctrl+PgUp, Ctrl+Tab / Ctrl+Shift+Tab |
 | Go to tab 1–8, last tab | ⌘1–⌘8, ⌘9 | Ctrl+Shift+1–8, Ctrl+Shift+9 |
 | Clear           | ⌘L    | Ctrl+Shift+L     |

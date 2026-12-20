@@ -118,6 +118,10 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::copy(app, None)?,
             &PredefinedMenuItem::paste(app, None)?,
             &PredefinedMenuItem::select_all(app, None)?,
+            &sep()?,
+            &item("find", "Find…", "CmdOrCtrl+F")?,
+            &item("findNext", "Find Next", "CmdOrCtrl+G")?,
+            &item("findPrev", "Find Previous", "CmdOrCtrl+Shift+G")?,
         ])?,
         &Submenu::with_items(app, "View", true, &[
             &item("palette", "Command Palette", "CmdOrCtrl+K")?,

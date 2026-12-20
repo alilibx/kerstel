@@ -15,6 +15,12 @@
     brightBlue: "#a5c0ff", brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#ffffff",
   };
 
+  // Search highlights. xterm takes decoration colours only as #RRGGBB.
+  const FIND_COLORS = {
+    matchBackground: "#2c3d31", matchOverviewRuler: "#4ade80",
+    activeMatchBackground: "#3f7a52", activeMatchBorder: "#4ade80", activeMatchColorOverviewRuler: "#4ade80",
+  };
+
   function fmtDuration(ms) {
     if (ms < 1000) return `${Math.round(ms)}ms`;
     if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
@@ -70,6 +76,9 @@
       }));
       this.fitAddon = new FitAddon.FitAddon();
       term.loadAddon(this.fitAddon);
+      this.search = new SearchAddon.SearchAddon({ highlightLimit: 2000 });
+      term.loadAddon(this.search);
+      this.search.onDidChangeResults((r) => o.onFindResults?.(this, r));
       term.open(this.inner);
       term.textarea?.addEventListener("focus", () => o.onFocus?.(this));
       term.attachCustomKeyEventHandler((e) => !o.onKey(e, this));
@@ -268,6 +277,19 @@
       if (!this.exited) this.send("\x0c"); // let the shell redraw its prompt; never queue it for the next shell
     }
     selection() { return this.term.hasSelection() ? this.term.getSelection() : ""; }
+
+    /**
+     * Finds `query` in the scrollback, highlighting every match, and selects the
+     * next (or previous) one. Throws on a bad regular expression.
+     */
+    find(query, { caseSensitive = false, regex = false, back = false, incremental = false } = {}) {
+      const opts = { caseSensitive, regex, incremental, decorations: FIND_COLORS };
+      return back ? this.search.findPrevious(query, opts) : this.search.findNext(query, opts);
+    }
+    clearFind() {
+      this.search.clearDecorations();
+      this.term.clearSelection();
+    }
 
     /** Ends the shell and removes the pane. */
     dispose() {

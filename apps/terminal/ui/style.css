@@ -90,6 +90,23 @@ kbd {
 }
 .hint.down kbd { background: var(--accent); border-color: var(--accent); color: var(--bg); transform: translateY(1px); }
 
+/* Find bar: at the top right of the focused pane */
+.find {
+  position: absolute; top: 8px; right: 16px; z-index: 5; display: flex; align-items: center; gap: 2px;
+  padding: 4px 4px 4px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .35); animation: rise .12s ease-out;
+}
+.find[hidden] { display: none; }
+.find input { all: unset; width: 180px; font: 12px var(--mono); color: var(--text); }
+.findcount { width: 92px; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; font: 11px var(--mono); color: var(--faint); text-align: right; white-space: nowrap; }
+.findcount.bad { color: var(--danger); }
+.findopt, .findbtn {
+  all: unset; min-width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px;
+  font: 11px var(--mono); color: var(--mute); cursor: pointer;
+}
+.findopt:hover, .findbtn:hover { background: rgb(255 255 255 / .06); color: var(--text); }
+.findopt[aria-pressed="true"] { background: rgb(74 222 128 / .16); color: var(--accent); }
+
 /* Command palette */
 .pal { position: fixed; inset: 0; background: rgb(0 0 0 / .35); display: flex; justify-content: center; align-items: flex-start; padding-top: 72px; z-index: 10; }
 .pal[hidden] { display: none; }
