@@ -56,8 +56,11 @@ fn resolve(target: &str, cwd: Option<&str>, home: Option<&Path>) -> Option<Targe
     base(t).or_else(|| base(strip_position(t)?)).map(Target::File)
 }
 
+/// The path with every symlink followed, when it exists. Deciding whether to
+/// open or reveal goes by the real target, so a link named `notes` that points
+/// to an app is still treated as an app.
 fn existing(path: &Path) -> Option<PathBuf> {
-    path.exists().then(|| path.to_path_buf())
+    std::fs::canonicalize(path).ok()
 }
 
 /// "src/main.rs:12:5" -> "src/main.rs". None when there is no position.
@@ -110,9 +113,16 @@ fn runs_when_opened(path: &Path) -> bool {
 }
 
 /// For each candidate path, whether it exists (relative ones from `cwd`). The
-/// terminal asks this before underlining a path.
+/// terminal asks this before underlining a path. It runs off the main thread,
+/// since a stalled network mount can make a check wait.
 #[tauri::command]
-pub fn paths_exist(cwd: Option<String>, candidates: Vec<String>) -> Vec<bool> {
+pub async fn paths_exist(cwd: Option<String>, candidates: Vec<String>) -> Result<Vec<bool>, String> {
+    tauri::async_runtime::spawn_blocking(move || check_paths(cwd, candidates))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn check_paths(cwd: Option<String>, candidates: Vec<String>) -> Vec<bool> {
     let home = dirs::home_dir();
     candidates
         .iter()
@@ -124,9 +134,15 @@ pub fn paths_exist(cwd: Option<String>, candidates: Vec<String>) -> Vec<bool> {
 /// Opens a web link in the browser, or a file with its default app. A program
 /// or script is shown in the file manager instead.
 #[tauri::command]
-pub fn open_link(app: AppHandle, target: String, cwd: Option<String>) -> Result<(), String> {
+pub async fn open_link(app: AppHandle, target: String, cwd: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_now(&app, &target, cwd.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_now(app: &AppHandle, target: &str, cwd: Option<&str>) -> Result<(), String> {
     let home = dirs::home_dir();
-    match resolve(&target, cwd.as_deref(), home.as_deref()) {
+    match resolve(target, cwd, home.as_deref()) {
         Some(Target::Web(url)) => app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string()),
         Some(Target::File(path)) if runs_when_opened(&path) => {
             app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
@@ -149,6 +165,7 @@ mod tests {
     fn scratch() -> Dir {
         let d = std::env::temp_dir().join(format!("ks-term-links-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(d.join("src")).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap(); // macOS: /tmp is /private/tmp
         std::fs::write(d.join("src/main.rs"), "").unwrap();
         std::fs::write(d.join("my file.txt"), "").unwrap();
         Dir(d)
@@ -216,11 +233,27 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_judged_by_what_it_points_to() {
+        let d = scratch();
+        let app = d.0.join("Thing.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::os::unix::fs::symlink(&app, d.0.join("notes")).unwrap();
+        let cwd = d.0.to_str().unwrap();
+        let Some(Target::File(path)) = resolve("notes", Some(cwd), None) else { panic!("notes should resolve") };
+        assert_eq!(path, app);
+        assert!(runs_when_opened(&path));
+        // and a link to a plain file opens that file
+        std::os::unix::fs::symlink(d.0.join("src/main.rs"), d.0.join("main")).unwrap();
+        assert_eq!(resolve("main", Some(cwd), None), Some(Target::File(d.0.join("src/main.rs"))));
+    }
+
     #[test]
     fn checks_many_paths_at_once() {
         let d = scratch();
         let cwd = Some(d.0.to_str().unwrap().to_string());
-        let got = paths_exist(cwd, vec!["src".into(), "src/main.rs:3".into(), "nope".into(), "https://x.y".into()]);
+        let got = check_paths(cwd, vec!["src".into(), "src/main.rs:3".into(), "nope".into(), "https://x.y".into()]);
         assert_eq!(got, vec![true, true, false, false]);
     }
 }
