@@ -109,7 +109,12 @@ Closing a pane, tab or window, or quitting, asks first when any of its panes has
 
 ### 8.2 A notification when a long command finishes
 
-When a command that ran for at least the threshold (default 10 seconds, adjustable in Settings, or off) finishes while its window isn't focused, or while its tab isn't the active one, Kerstel Terminal shows a system notification. For example: "**npm** finished ✓ in 2m 3s · ~/code/app", or "**cargo** failed ✕ 101 in 48s". It shows only the program's name, never its arguments, because arguments can hold tokens. Clicking the notification focuses the window, the tab and the pane. There is no sound. It uses `tauri-plugin-notification`.
+When a command that ran for at least the threshold (default 10 seconds, adjustable in Settings, or off) finishes while its window isn't focused, or while its tab isn't the active one, Kerstel Terminal shows a system notification. For example: "**npm** finished ✓ in 2m 3s · ~/code/app", or "**cargo** failed ✕ 101 in 48s". It shows only the program's name, never its arguments, because arguments can hold tokens. Clicking the notification focuses the window, the tab and the pane. There is no sound.
+
+- **Where it shows.** When no Kerstel Terminal window is focused, it is a system notification, through `notify-rust`. On Linux that is the freedesktop notification service, with a default action, so clicking the body works. On macOS it uses `NSUserNotificationCenter`, which never shows a notification from the app in front. So when a Kerstel Terminal window is focused, but the command ran in another tab or window, the focused window shows it as a message at the bottom instead, which also stays quieter. Its **Show** goes to the pane.
+- **The name** is the first word of the command line that isn't a `VAR=value` setting, a wrapper (`sudo`, `env`, `time`, `nohup`, `exec`, …) or a set-up command (`cd`, `export`, `source`), without its folder. A word that doesn't look like a program's name, such as one with quotes or `$`, is never shown, and the notification says "A command".
+- **The threshold** is set with **Notify after long commands…** in the palette (10 seconds, 30 seconds, 1 minute, or never) until Settings (§9.1) takes it over.
+- `tauri-plugin-notification` was the plan, but on desktop it can't tell the app that a notification was clicked.
 
 ### 8.3 Reopen windows and tabs
 
