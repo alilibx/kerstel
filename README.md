@@ -117,6 +117,7 @@ Useful flags:
 | `--global KEY[,KEY]` | Forces those keys into the `global` scope. |
 | `--keep KEY[,KEY]` | Forces those keys to stay plaintext. |
 | `--non-interactive` | Never asks a question. Applies the suggested plan like `--yes`, but fails with exit 2 naming the flag on any question no flag can answer — a missing secret value, for instance. Pair it with `--from-stdin` in scripts. |
+| `--no-environments` | Keeps one value per key even when `.env.production` and similar files differ. |
 | `--from-stdin` | Reads `{"KEY": "value"}` JSON for keys this machine is missing. |
 
 `ks init` is idempotent: run it again after adding a key and it migrates only what is new. At a monorepo root it sets up every package with `.env` files in one run: it asks which packages to include, shows one overview with a section per package, suggests the shared vault for a value several packages share, and applies package by package.
@@ -131,7 +132,9 @@ ks scan ~
 
 ### One key, several files
 
-If the same key appears in more than one file with different values, Kerstel stores the highest-precedence one — `.env.<x>.local` beats `.env.local` beats `.env.<x>` beats `.env` — points **every** occurrence at that one reference, and tells you which files it collapsed. The other values remain in the encrypted backup. `init` doesn't read per-environment files into environments yet; to give a key a different value in each environment, use `ks env add` and `ks set --env` afterwards. See [Environments](https://kerstel.dev/docs/environments).
+If `.env.production`, `.env.staging` or a similar file gives a key a different value, `init` offers to keep a value per environment. It maps each file to an environment (`production` to `prod`), and each environment gets the value the framework would load there: `.env.<env>.local`, then `.env.local`, then `.env.<env>`, then `.env`. You can rename or skip files, or say no (`--no-environments` says no without asking). See [Environments](https://kerstel.dev/docs/environments).
+
+Otherwise, if the same key appears in more than one file with different values, Kerstel stores the highest-precedence one, points **every** occurrence at that one reference, and tells you which files it collapsed. The other values remain in the encrypted backup.
 
 ### Environments
 

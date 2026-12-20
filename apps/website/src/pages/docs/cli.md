@@ -28,9 +28,10 @@ order: 2
 | `--global KEY[,KEY]` | Put those keys in the `global` scope without asking. |
 | `--keep KEY[,KEY]` | Leave those keys as plaintext without asking. |
 | `--non-interactive` | Never asks. Applies the suggested plan like `--yes`, and on any question no flag can answer — a value this machine is missing, for instance — exits `2` naming the flag that would have supplied it. |
+| `--no-environments` | Keeps one value per key even when `.env.production` and similar files load different values, instead of asking **Keep a value per environment?** See [Environments](https://kerstel.dev/docs/environments). |
 | `--from-stdin` | Reads `{"KEY": "value"}` JSON from stdin for references whose values this vault does not have yet. Pair it with `--non-interactive` in a script. At a monorepo root a value may be nested by package path, `{"apps/web": {"KEY": "value"}}` (`"."` for the root); a flat one applies to every package that lacks it. |
 
-When the same key appears in several files, the highest-precedence one is stored: `.env.<x>.local`, then `.env.local`, then `.env.<x>`, then `.env`. Every occurrence points at that single reference.
+When the same key appears in several files, the highest-precedence one is stored: `.env.<x>.local`, then `.env.local`, then `.env.<x>`, then `.env`. Every occurrence points at that single reference. When `.env.production` or a similar file loads a different value, `init` offers to keep a value per environment instead, mapping each file to an environment (`production` to `prod`). With a value per environment, each environment gets the value the framework would load there, in the same order. A vault that syncs keeps one value per key.
 
 ## Finding secrets
 

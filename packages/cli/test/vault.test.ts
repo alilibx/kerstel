@@ -146,9 +146,9 @@ test("a version-2 vault upgrades with every project row intact", () => {
 
   const v = vaultIn(dir, generateDataKey());
   expect(v.listProjects()).toEqual([
-    { name: "api", rootPath: "/src/api", packageName: null, createdAt: 200, environment: null },
-    { name: "new", rootPath: "/src/same", packageName: null, createdAt: 400, environment: null },
-    { name: "web", rootPath: "/src/web", packageName: null, createdAt: 100, environment: null },
+    { name: "api", rootPath: "/src/api", packageName: null, createdAt: 200, environment: null, envFiles: {} },
+    { name: "new", rootPath: "/src/same", packageName: null, createdAt: 400, environment: null, envFiles: {} },
+    { name: "web", rootPath: "/src/web", packageName: null, createdAt: 100, environment: null, envFiles: {} },
   ]);
   v.close();
   open.pop();
@@ -169,8 +169,8 @@ test("a version-2 vault upgrades with every project row intact", () => {
   }
 });
 
-test("the schema is at version 6", () => {
-  expect(SCHEMA_VERSION).toBe(6);
+test("the schema is at version 7", () => {
+  expect(SCHEMA_VERSION).toBe(7);
 });
 
 test("audit entries are stored newest-first and hold no values", () => {

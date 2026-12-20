@@ -89,11 +89,15 @@
 <td>Never asks. Applies the suggested plan like <code>--yes</code>, and on any question no flag can answer — a value this machine is missing, for instance — exits <code>2</code> naming the flag that would have supplied it.</td>
 </tr>
 <tr>
+<td><code>--no-environments</code></td>
+<td>Keeps one value per key even when <code>.env.production</code> and similar files load different values, instead of asking <strong>Keep a value per environment?</strong> See <a href="https://kerstel.dev/docs/environments">Environments</a>.</td>
+</tr>
+<tr>
 <td><code>--from-stdin</code></td>
 <td>Reads <code>{&quot;KEY&quot;: &quot;value&quot;}</code> JSON from stdin for references whose values this vault does not have yet. Pair it with <code>--non-interactive</code> in a script. At a monorepo root a value may be nested by package path, <code>{&quot;apps/web&quot;: {&quot;KEY&quot;: &quot;value&quot;}}</code> (<code>&quot;.&quot;</code> for the root); a flat one applies to every package that lacks it.</td>
 </tr>
 </tbody></table>
-</div><p>When the same key appears in several files, the highest-precedence one is stored: <code>.env.&lt;x&gt;.local</code>, then <code>.env.local</code>, then <code>.env.&lt;x&gt;</code>, then <code>.env</code>. Every occurrence points at that single reference.</p>
+</div><p>When the same key appears in several files, the highest-precedence one is stored: <code>.env.&lt;x&gt;.local</code>, then <code>.env.local</code>, then <code>.env.&lt;x&gt;</code>, then <code>.env</code>. Every occurrence points at that single reference. When <code>.env.production</code> or a similar file loads a different value, <code>init</code> offers to keep a value per environment instead, mapping each file to an environment (<code>production</code> to <code>prod</code>). With a value per environment, each environment gets the value the framework would load there, in the same order. A vault that syncs keeps one value per key.</p>
 <h2>Finding secrets</h2>
 <div class="table-wrap"><table>
 <thead>

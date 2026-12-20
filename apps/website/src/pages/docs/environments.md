@@ -40,6 +40,14 @@ printf %s "$DATABASE_URL" | kerstel set my-app/DATABASE_URL --shared
 
 **A missing value is an error.** Code in `staging` that reads a key with no `staging` value fails, and the message names the key, the environment and the command to set it. It never falls back to the dev value or any other.
 
+## From your env files
+
+If your project has `.env.production`, `.env.staging` or similar files, `kerstel init` reads each one into its own environment. It suggests a name for each file (`production` becomes `prod`, `development` becomes `dev`, anything else stays as written) and asks **Keep a value per environment?** You can accept, rename or skip some files, or keep one value per key as before. `--yes` accepts the suggestions, and `--no-environments` keeps one value per key without asking.
+
+For each environment, a key gets the value the framework would load there: `.env.<env>.local`, then `.env.local`, then `.env.<env>`, then `.env`. A key that loads the same value everywhere keeps one value. A key that differs gets a value per environment, and the overview says which environments have one, without printing it. Every file then holds the same references, so `.env.production` holds nothing that differs.
+
+On a fresh clone, `init` asks only for the values your environment is missing, `dev` unless you picked another, and names the environments it skipped.
+
 ## Which environment code runs in
 
 References never name an environment: `DATABASE_URL=ks:my-app` reads whichever value the code's environment has. Kerstel picks the environment in this order:
@@ -66,7 +74,6 @@ kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment's value
 ## What doesn't work with environments yet
 
 - **Sync.** Environments don't sync between your devices yet. A vault that syncs refuses `kerstel env add`, and `kerstel sync setup` and `sync join` refuse a vault with environments. They will sync in a later release.
-- **`init`.** It still merges `.env.production`, `.env.staging` and similar files into one value per key. Reading each file into its own environment comes next.
 - **`move`.** `kerstel move` skips a key with a value per environment, and says so.
 
-`kerstel uninstall` puts each environment's value back in its own file: the `prod` value in `.env.production`, the `dev` value in `.env` and `.env.local`. It lists any value no file takes, such as a `staging` value with no `.env.staging`, so you can save it before you uninstall.
+`kerstel uninstall` puts each environment's value back in its own file: the `prod` value in `.env.production`, the `dev` value in `.env` and `.env.local`. A file you renamed during `init` gets the environment you chose for it. It lists any value no file takes, such as a `staging` value with no `.env.staging`, so you can save it before you uninstall.
