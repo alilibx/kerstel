@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { cliName } from "../ui/cli-name";
 import { decrypt, encrypt } from "./crypto";
 import { keyFilePath } from "./keychain/file";
+import { SYNC_VAULT_META } from "./store";
 
 /** Which credential store minted the data key this vault is encrypted with. */
 export const META_KEYCHAIN_BACKEND = "keychain_backend";
@@ -71,6 +72,23 @@ export function readStoredReferences(file: string): Set<string> {
     return new Set(rows.map((row) => `${row.scope}/${row.key}`));
   } catch {
     return new Set();
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * Whether the vault syncs, read without the key, so `init --dry-run` can say
+ * that environments are refused on it. False for a vault that does not exist.
+ */
+export function readVaultSyncs(file: string): boolean {
+  if (!existsSync(file)) return false;
+  let db: Database | null = null;
+  try {
+    db = new Database(file, { readonly: true });
+    return db.query("SELECT 1 FROM vault_meta WHERE key = ?").get(SYNC_VAULT_META) !== null;
+  } catch {
+    return false;
   } finally {
     db?.close();
   }

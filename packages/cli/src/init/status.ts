@@ -9,7 +9,7 @@ import { launcherStatus, type LauncherStatus } from "./launcher";
 import { scriptState, type ScriptSkipReason } from "./script-shell";
 import { EXEC_PREFIX, LEGACY_EXEC_PREFIX, wirePackageJson } from "./wiring";
 import { canonicalRoot, checkScopeOwner, projectForRoot } from "../vault/projects";
-import type { ProjectRecord } from "../vault/store";
+import type { Lookup, ProjectRecord } from "../vault/store";
 
 export interface ProjectStatus {
   root: string;
@@ -84,7 +84,13 @@ function readEnvFiles(files: EnvFileInfo[]): { loaded: LoadedEnvFile[]; unreadab
  */
 export function projectStatus(
   root: string,
-  vault: { getSecret(ref: SecretRef): string | null; listProjects?(): ProjectRecord[] },
+  vault: {
+    getSecret(ref: SecretRef): string | null;
+    lookupSecret?(ref: SecretRef, environment: string | null): Lookup;
+    listProjects?(): ProjectRecord[];
+  },
+  /** The environment code reads in this checkout: a key with a value per environment resolves only in it. */
+  environment: string | null = null,
 ): ProjectStatus | null {
   const detected = detectProject(root);
   if (!detected.packageJson) return null;
@@ -137,7 +143,10 @@ export function projectStatus(
   for (const key of collectKeys(loaded)) {
     if (!key.reference) continue;
     total += 1;
-    if (vault.getSecret(key.reference) !== null) resolvable += 1;
+    const readable = vault.lookupSecret
+      ? vault.lookupSecret(key.reference, environment).found
+      : vault.getSecret(key.reference) !== null;
+    if (readable) resolvable += 1;
     else unresolved.push(formatReference(key.reference.scope, key.reference.key));
   }
 

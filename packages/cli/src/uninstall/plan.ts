@@ -293,7 +293,7 @@ export function planUninstall(vault: Vault, dataKey: Buffer): UninstallPlan {
       const copy = parseDotenv(file.original);
       // Each file gets its own environment's value: `.env.production` the
       // prod one, `.env` the default's. Environments and machines spec §4.
-      const environment = environmentForEnvFile(file.name, environments);
+      const environment = environmentForEnvFile(file.name, environments, project.envFiles);
       for (const line of file.references) {
         const found = vault.lookupSecret(line.ref, environment);
         if (found.found) {

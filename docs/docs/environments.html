@@ -50,6 +50,10 @@
 </code></pre>
 <p><code>kerstel ls</code> shows a column per environment: <code>shared</code> for a key with one value, <code>·</code> where a key has a value, and <code>missing</code> where it doesn&#39;t. It never prints a value. <code>kerstel ls --env prod</code> shows one environment.</p>
 <p><strong>A missing value is an error.</strong> Code in <code>staging</code> that reads a key with no <code>staging</code> value fails, and the message names the key, the environment and the command to set it. It never falls back to the dev value or any other.</p>
+<h2>From your env files</h2>
+<p>If your project has <code>.env.production</code>, <code>.env.staging</code> or similar files, <code>kerstel init</code> reads each one into its own environment. It suggests a name for each file (<code>production</code> becomes <code>prod</code>, <code>development</code> becomes <code>dev</code>, anything else stays as written) and asks <strong>Keep a value per environment?</strong> You can accept, rename or skip some files, or keep one value per key as before. <code>--yes</code> accepts the suggestions, and <code>--no-environments</code> keeps one value per key without asking.</p>
+<p>For each environment, a key gets the value the framework would load there: <code>.env.&lt;env&gt;.local</code>, then <code>.env.local</code>, then <code>.env.&lt;env&gt;</code>, then <code>.env</code>. A key that loads the same value everywhere keeps one value. A key that differs gets a value per environment, and the overview says which environments have one, without printing it. Every file then holds the same references, so <code>.env.production</code> holds nothing that differs.</p>
+<p>On a fresh clone, <code>init</code> asks only for the values your environment is missing, <code>dev</code> unless you picked another, and names the environments it skipped.</p>
 <h2>Which environment code runs in</h2>
 <p>References never name an environment: <code>DATABASE_URL=ks:my-app</code> reads whichever value the code&#39;s environment has. Kerstel picks the environment in this order:</p>
 <ol>
@@ -70,10 +74,9 @@ kerstel rm my-app/DATABASE_URL --env staging --yes   # one environment&#39;s val
 <h2>What doesn&#39;t work with environments yet</h2>
 <ul>
 <li><strong>Sync.</strong> Environments don&#39;t sync between your devices yet. A vault that syncs refuses <code>kerstel env add</code>, and <code>kerstel sync setup</code> and <code>sync join</code> refuse a vault with environments. They will sync in a later release.</li>
-<li><strong><code>init</code>.</strong> It still merges <code>.env.production</code>, <code>.env.staging</code> and similar files into one value per key. Reading each file into its own environment comes next.</li>
 <li><strong><code>move</code>.</strong> <code>kerstel move</code> skips a key with a value per environment, and says so.</li>
 </ul>
-<p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
+<p><code>kerstel uninstall</code> puts each environment&#39;s value back in its own file: the <code>prod</code> value in <code>.env.production</code>, the <code>dev</code> value in <code>.env</code> and <code>.env.local</code>. A file you renamed during <code>init</code> gets the environment you chose for it. It lists any value no file takes, such as a <code>staging</code> value with no <code>.env.staging</code>, so you can save it before you uninstall.</p>
 
 </main>
 <footer class="site-footer">
