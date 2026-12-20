@@ -61,6 +61,9 @@
 
   function activate(tab) {
     if (!tab) return;
+    // Clicking the tab you are on leaves the strip alone, so a double-click
+    // lands on the same element twice and opens rename.
+    if (tab.id === tabs.activeId) { tab.pane.focus(); return; }
     tabs.activate(tab.id);
     showActive();
   }
@@ -107,6 +110,7 @@
       const on = tab.id === tabs.activeId;
       const el = document.createElement("div");
       el.className = "tab" + (on ? " on" : "");
+      el.dataset.id = String(tab.id);
       el.draggable = true;
       el.title = short(tab.pane.cwd);
       el.setAttribute("role", "tab");
@@ -138,7 +142,6 @@
       el.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
       el.addEventListener("click", () => activate(tab));
       el.addEventListener("auxclick", (e) => { if (e.button === 1) closeTab(tab.id); });
-      el.addEventListener("dblclick", (e) => { if (e.target !== x) openRename(tab); });
       el.addEventListener("dragstart", (e) => {
         dragId = tab.id;
         e.dataTransfer.effectAllowed = "move";
@@ -176,6 +179,15 @@
     strip.replaceChildren(...els, add);
     strip.querySelector(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+
+  // Double-click to rename. The strip is listened on, not each tab: the first
+  // click of a double-click on another tab rebuilds the tabs under the pointer.
+  $("tabs").addEventListener("dblclick", (e) => {
+    if (e.target.closest(".tclose")) return;
+    const id = Number(e.target.closest(".tab")?.dataset.id);
+    const tab = tabs.tabs.find((t) => t.id === id);
+    if (tab) openRename(tab);
+  });
 
   // ---------- window actions ----------
   const modLabel = isMac ? "⌘" : "Ctrl⇧";
