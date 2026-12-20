@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /**
  * Ordered migrations. Index 0 takes the database from version 0 to version 1.
@@ -183,6 +183,30 @@ const MIGRATIONS: string[] = [
   // that environment's value back. NULL where `init` never split anything.
   `
   ALTER TABLE projects ADD COLUMN env_files TEXT;
+  `,
+
+  // 7 -> 8: sync rows per environment (environments spec part B). A format-2
+  // vault syncs each value of a key on its own, so a row is (scope, key,
+  // environment), '' for a shared value, as in `secrets`. `counter` is the
+  // highest write counter this device has seen or sent for the value (spec
+  // §7.4): a pulled record with a lower one is refused. Format-1 vaults keep
+  // using environment '' and never read `counter`.
+  `
+  CREATE TABLE sync_state_v8 (
+    scope        TEXT    NOT NULL,
+    key          TEXT    NOT NULL,
+    environment  TEXT    NOT NULL DEFAULT '',
+    base_rev     INTEGER NOT NULL,
+    dirty        INTEGER NOT NULL,
+    change       INTEGER NOT NULL,
+    counter      INTEGER NOT NULL DEFAULT 0,
+    conflict     BLOB,
+    PRIMARY KEY (scope, key, environment)
+  );
+  INSERT INTO sync_state_v8 (scope, key, environment, base_rev, dirty, change, counter, conflict)
+    SELECT scope, key, '', base_rev, dirty, change, 0, conflict FROM sync_state;
+  DROP TABLE sync_state;
+  ALTER TABLE sync_state_v8 RENAME TO sync_state;
   `,
 ];
 

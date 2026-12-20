@@ -126,10 +126,24 @@ export interface AppReadGroup {
   processes: number;
 }
 
-/** One key's sync bookkeeping. Sync spec §6.3. */
+/**
+ * A value sync tracks: a key in one environment, "" (or absent) for its
+ * shared value. Format-1 vaults only ever use "".
+ */
+export interface SyncKey {
+  scope: string;
+  key: string;
+  environment?: string;
+}
+
+/** One value's sync bookkeeping. Sync spec §6.3; environments spec §7.4 for `counter`. */
 export interface SyncRow {
   scope: string;
   key: string;
+  /** "" for the shared value. */
+  environment: string;
+  /** The highest write counter seen or sent for this value. Format 2 only. */
+  counter: number;
   /** The server revision this copy is based on; 0 if it was never pushed. */
   baseRev: number;
   /** Changed here and not yet accepted by the server. */
@@ -142,27 +156,37 @@ export interface SyncRow {
 
 /** Marks a vault as synced: present once `ks sync setup` or `join` has run. */
 export const SYNC_VAULT_META = "sync_vault_id";
+/** The sync format a synced vault uses: "2", or no row for format 1. */
+export const SYNC_FORMAT_META = "sync_format";
 
 export interface SyncTable {
   enabled(): boolean;
-  /** Turns tracking on: every stored secret becomes dirty, to be pushed. */
+  /** Turns tracking on: every stored value becomes dirty, to be pushed. */
   trackAll(): void;
   rows(): SyncRow[];
-  row(ref: SecretRef): SyncRow | null;
+  row(ref: SyncKey): SyncRow | null;
   /**
-   * Writes a pulled value, or deletes the secret for a pulled deletion,
-   * without marking it dirty, and records `rev`. Only if the key has not
-   * changed here since `expectedChange` was read: otherwise it does nothing
-   * and returns false, and the next sync sees the local change.
+   * Writes a pulled value, or deletes it for a pulled deletion, without
+   * marking it dirty, and records `rev` (and `counter`, format 2). Only if
+   * the value has not changed here since `expectedChange` was read:
+   * otherwise it does nothing and returns false, and the next sync sees the
+   * local change. A per-environment value is written even while the key
+   * still has a shared one, or the other way round (plan decision 11).
    */
-  applyRemote(ref: SecretRef, value: string | null, rev: number, expectedChange: number): boolean;
-  /** The server holds `rev` for this key; clears `dirty` only if `change` is still `expectedChange`. */
-  adopt(ref: SecretRef, rev: number, expectedChange: number): void;
-  setConflict(ref: SecretRef, conflict: { rev: number; blob: string | null } | null): void;
+  applyRemote(ref: SyncKey, value: string | null, rev: number, expectedChange: number, counter?: number): boolean;
+  /** The server holds `rev` for this value; clears `dirty` only if `change` is still `expectedChange`. */
+  adopt(ref: SyncKey, rev: number, expectedChange: number, counter?: number): void;
+  setConflict(ref: SyncKey, conflict: { rev: number; blob: string | null } | null): void;
   /** Keep this device's value over an open conflict: based on the other device's revision, still dirty. */
-  keepLocal(ref: SecretRef, rev: number): void;
+  keepLocal(ref: SyncKey, rev: number): void;
   /** Moves a row to the revision a key rotation gave its record, leaving `dirty` as it is. */
-  rebase(ref: SecretRef, rev: number): void;
+  rebase(ref: SyncKey, rev: number): void;
+  /**
+   * Format 2: makes the vault's environments `names`, as the synced directory
+   * says. A name that goes takes its values with it, each tracked as a
+   * deletion, as `env rm --force` does.
+   */
+  applyEnvironments(names: string[]): void;
   /** Forget every row: sync is off. */
   clear(): void;
 }
@@ -356,14 +380,19 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
   const syncOn = (): boolean =>
     db.query<{ value: string }, [string]>("SELECT value FROM vault_meta WHERE key = ?").get(SYNC_VAULT_META) !== null;
 
-  /** Sync spec §6.3: a local write marks the key dirty and raises `change`, in the writer's transaction. */
-  const touch = (ref: SecretRef): void => {
+  /** Format 2 syncs environments (environments spec part B); format 1, which a vault without the row uses, can't. */
+  const syncFormat = (): number => Number(
+    db.query<{ value: string }, [string]>("SELECT value FROM vault_meta WHERE key = ?").get(SYNC_FORMAT_META)?.value ?? "1",
+  );
+
+  /** Sync spec §6.3: a local write marks the value dirty and raises `change`, in the writer's transaction. */
+  const touch = (ref: SecretRef, environment: string = SHARED): void => {
     if (!syncOn()) return;
     db.query(
-      `INSERT INTO sync_state (scope, key, base_rev, dirty, change, conflict)
-       VALUES ($scope, $key, 0, 1, 1, NULL)
-       ON CONFLICT(scope, key) DO UPDATE SET dirty = 1, change = change + 1`,
-    ).run({ $scope: ref.scope, $key: ref.key });
+      `INSERT INTO sync_state (scope, key, environment, base_rev, dirty, change, conflict)
+       VALUES ($scope, $key, $env, 0, 1, 1, NULL)
+       ON CONFLICT(scope, key, environment) DO UPDATE SET dirty = 1, change = change + 1`,
+    ).run({ $scope: ref.scope, $key: ref.key, $env: environment });
   };
 
   /** The environments a key has values in: [SHARED] for a shared key, [] for none. Unsorted. */
@@ -452,7 +481,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     // environment, so a synced vault gets environments only with signed,
     // sliced sync. Until then a per-environment value would be pushed as the
     // key's only value, or not at all.
-    if (syncOn()) {
+    if (syncOn() && syncFormat() < 2) {
       throw new Error(
         `${what}: this vault syncs, and environments don't sync yet. They will in a later release. ` +
           "Until then, use environments on a vault that doesn't sync.",
@@ -505,86 +534,124 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     }
   };
 
-  type RawSyncRow = { scope: string; key: string; base_rev: number; dirty: number; change: number; conflict: string | Uint8Array | null };
+  type RawSyncRow = {
+    scope: string;
+    key: string;
+    environment: string;
+    base_rev: number;
+    dirty: number;
+    change: number;
+    counter: number;
+    conflict: string | Uint8Array | null;
+  };
   const toRow = (r: RawSyncRow): SyncRow => ({
     scope: r.scope,
     key: r.key,
+    environment: r.environment,
+    counter: r.counter,
     baseRev: r.base_rev,
     dirty: r.dirty === 1,
     change: r.change,
     conflict: r.conflict === null ? null : JSON.parse(typeof r.conflict === "string" ? r.conflict : Buffer.from(r.conflict).toString("utf8")),
   });
+  const SYNC_COLUMNS = "scope, key, environment, base_rev, dirty, change, counter, conflict";
+  const where = (ref: SyncKey) => ({ $scope: ref.scope, $key: ref.key, $env: ref.environment ?? SHARED });
+  const MATCH = "scope = $scope AND key = $key AND environment = $env";
 
   const sync: SyncTable = {
     enabled: syncOn,
     trackAll() {
       db.transaction(() => {
         db.exec(
-          `INSERT INTO sync_state (scope, key, base_rev, dirty, change, conflict)
-           SELECT scope, key, 0, 1, 1, NULL FROM secrets WHERE true
-           ON CONFLICT(scope, key) DO UPDATE SET dirty = 1, change = change + 1`,
+          `INSERT INTO sync_state (scope, key, environment, base_rev, dirty, change, conflict)
+           SELECT scope, key, environment, 0, 1, 1, NULL FROM secrets WHERE true
+           ON CONFLICT(scope, key, environment) DO UPDATE SET dirty = 1, change = change + 1`,
         );
       })();
     },
     rows() {
       return db
-        .query<RawSyncRow, []>("SELECT scope, key, base_rev, dirty, change, conflict FROM sync_state ORDER BY scope, key")
+        .query<RawSyncRow, []>(`SELECT ${SYNC_COLUMNS} FROM sync_state ORDER BY scope, key, environment`)
         .all()
         .map(toRow);
     },
     row(ref) {
-      const r = db
-        .query<RawSyncRow, { $scope: string; $key: string }>(
-          "SELECT scope, key, base_rev, dirty, change, conflict FROM sync_state WHERE scope = $scope AND key = $key",
-        )
-        .get({ $scope: ref.scope, $key: ref.key });
+      const r = db.query<RawSyncRow, ReturnType<typeof where>>(`SELECT ${SYNC_COLUMNS} FROM sync_state WHERE ${MATCH}`).get(where(ref));
       return r ? toRow(r) : null;
     },
-    applyRemote(ref, value, rev, expectedChange) {
+    applyRemote(ref, value, rev, expectedChange, counter = 0) {
       actor.chain(); // spawns ps on first use: never while holding the write lock
+      const environment = ref.environment ?? SHARED;
+      const secret = { scope: ref.scope, key: ref.key };
       return db.transaction(() => {
         const current = sync.row(ref);
         if ((current?.change ?? 0) !== expectedChange) return false;
-        if (value === null) deleteSecret(ref);
-        else writeSecret(ref, value);
+        if (value === null) deleteSecret(secret, environment);
+        else {
+          // A value in an environment this vault doesn't list yet: the
+          // directory that names it may arrive after the value does.
+          if (environment !== SHARED) {
+            db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({ $name: environment, $ts: now() });
+          }
+          writeSecret(secret, value, environment);
+        }
         db.query(
-          `INSERT INTO sync_state (scope, key, base_rev, dirty, change, conflict)
-           VALUES ($scope, $key, $rev, 0, 0, NULL)
-           ON CONFLICT(scope, key) DO UPDATE SET base_rev = $rev, dirty = 0, conflict = NULL`,
-        ).run({ $scope: ref.scope, $key: ref.key, $rev: rev });
-        record("sync", ref);
+          `INSERT INTO sync_state (scope, key, environment, base_rev, dirty, change, counter, conflict)
+           VALUES ($scope, $key, $env, $rev, 0, 0, $counter, NULL)
+           ON CONFLICT(scope, key, environment) DO UPDATE SET base_rev = $rev, dirty = 0, conflict = NULL,
+             counter = MAX(counter, $counter)`,
+        ).run({ ...where(ref), $rev: rev, $counter: counter });
+        record("sync", secret, environment || null);
         return true;
       })();
     },
-    adopt(ref, rev, expectedChange) {
+    adopt(ref, rev, expectedChange, counter = 0) {
       // One statement: a write that raised `change` meanwhile keeps the row dirty.
       db.query(
-        `UPDATE sync_state SET base_rev = $rev, dirty = CASE WHEN change = $change THEN 0 ELSE 1 END
-         WHERE scope = $scope AND key = $key`,
-      ).run({ $scope: ref.scope, $key: ref.key, $rev: rev, $change: expectedChange });
+        `UPDATE sync_state SET base_rev = $rev, dirty = CASE WHEN change = $change THEN 0 ELSE 1 END,
+           counter = MAX(counter, $counter)
+         WHERE ${MATCH}`,
+      ).run({ ...where(ref), $rev: rev, $change: expectedChange, $counter: counter });
     },
     setConflict(ref, conflict) {
-      db.query("UPDATE sync_state SET conflict = $c WHERE scope = $scope AND key = $key").run({
-        $scope: ref.scope,
-        $key: ref.key,
+      db.query(`UPDATE sync_state SET conflict = $c WHERE ${MATCH}`).run({
+        ...where(ref),
         $c: conflict === null ? null : JSON.stringify(conflict),
       });
     },
     keepLocal(ref, rev) {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       db.transaction(() => {
-        db.query(
-          "UPDATE sync_state SET base_rev = $rev, dirty = 1, conflict = NULL WHERE scope = $scope AND key = $key",
-        ).run({ $scope: ref.scope, $key: ref.key, $rev: rev });
-        record("sync", ref);
+        db.query(`UPDATE sync_state SET base_rev = $rev, dirty = 1, conflict = NULL WHERE ${MATCH}`).run({ ...where(ref), $rev: rev });
+        record("sync", { scope: ref.scope, key: ref.key }, ref.environment || null);
       })();
     },
     rebase(ref, rev) {
-      db.query("UPDATE sync_state SET base_rev = $rev WHERE scope = $scope AND key = $key").run({
-        $scope: ref.scope,
-        $key: ref.key,
-        $rev: rev,
-      });
+      db.query(`UPDATE sync_state SET base_rev = $rev WHERE ${MATCH}`).run({ ...where(ref), $rev: rev });
+    },
+    applyEnvironments(names) {
+      actor.chain(); // spawns ps on first use: never while holding the write lock
+      db.transaction(() => {
+        const current = db.query<{ name: string }, []>("SELECT name FROM environments").all().map((r) => r.name);
+        for (const name of names) {
+          if (!current.includes(name)) {
+            db.query("INSERT OR IGNORE INTO environments (name, created_at) VALUES ($name, $ts)").run({ $name: name, $ts: now() });
+          }
+        }
+        for (const name of current.filter((n) => !names.includes(n))) {
+          const rows = db
+            .query<{ scope: string; key: string }, { $env: string }>("SELECT scope, key FROM secrets WHERE environment = $env")
+            .all({ $env: name });
+          for (const row of rows) {
+            deleteSecret(row, name);
+            touch(row, name);
+            record("remove", row, name);
+          }
+          db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
+          db.query("UPDATE projects SET environment = NULL WHERE environment = $name").run({ $name: name });
+          rewriteEnvFiles((env) => (env === name ? null : env));
+        }
+      }).immediate();
     },
     clear() {
       db.exec("DELETE FROM sync_state");
@@ -601,7 +668,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         if (environment !== SHARED) syncRefuses(`Can't set ${label(ref)} in ${environment}`);
         checkMode(ref, environment);
         writeSecret(ref, value, environment);
-        touch(ref);
+        touch(ref, environment);
         record("set", ref, environment);
       }).immediate();
     },
@@ -643,10 +710,11 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
     removeSecret(ref: SecretRef, environment?: string): boolean {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       return db.transaction(() => {
+        const gone = environment === undefined ? rowsOf(ref) : [environment];
         const removed = deleteSecret(ref, environment);
         // A removal syncs as a deletion; removing nothing changes nothing.
         if (removed) {
-          touch(ref);
+          for (const env of gone) touch(ref, env);
           record("remove", ref, environment ?? null);
         }
         return removed;
@@ -660,9 +728,11 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         const value = readValue(ref, SHARED);
         if (value === null) throw new Error(`${label(ref)} has no shared value to copy.`);
         deleteSecret(ref, SHARED);
+        touch(ref);
         record("remove", ref, null);
         for (const environment of environments) {
           writeSecret(ref, value, environment);
+          touch(ref, environment);
           record("set", ref, environment);
         }
       }).immediate();
@@ -679,6 +749,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         for (const environment of rowsOf(ref)) {
           if (environment === SHARED) continue;
           deleteSecret(ref, environment);
+          touch(ref, environment);
           record("remove", ref, environment);
         }
         writeSecret(ref, value, SHARED);
@@ -694,13 +765,14 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         for (const environment of rowsOf(ref)) {
           if (environment in values) continue;
           deleteSecret(ref, environment);
+          touch(ref, environment);
           record("remove", ref, environment === SHARED ? null : environment);
         }
         for (const [environment, value] of Object.entries(values)) {
           writeSecret(ref, value, environment);
+          touch(ref, environment);
           record("set", ref, environment);
         }
-        touch(ref);
       }).immediate();
     },
 
@@ -735,6 +807,7 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         }
         for (const row of rows) {
           deleteSecret(row, name);
+          touch(row, name);
           record("remove", row, name);
         }
         db.query("DELETE FROM environments WHERE name = $name").run({ $name: name });
@@ -746,6 +819,14 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
 
     renameEnvironment(from: string, to: string): void {
       db.transaction(() => {
+        // Synced, the values move as records do: deleted in `from`, written in `to`.
+        const moved = db
+          .query<{ scope: string; key: string }, { $env: string }>("SELECT scope, key FROM secrets WHERE environment = $env")
+          .all({ $env: from });
+        for (const row of moved) {
+          touch(row, from);
+          touch(row, to);
+        }
         db.query("UPDATE environments SET name = $to WHERE name = $from").run({ $from: from, $to: to });
         db.query("UPDATE secrets SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
         db.query("UPDATE projects SET environment = $to WHERE environment = $from").run({ $from: from, $to: to });
