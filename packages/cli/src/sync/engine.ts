@@ -1,6 +1,6 @@
 import { backupTimestamp, createBackup, type BackupVaultValue } from "../init/backup";
 import { formatReference, type SecretRef } from "../reference";
-import type { Vault } from "../vault/store";
+import type { SyncKey, Vault } from "../vault/store";
 import type { RecordOut } from "../../../server/src/protocol";
 import { cliName } from "../ui/cli-name";
 import {
@@ -15,6 +15,7 @@ import {
   type Payload,
 } from "./crypto";
 import { SyncHttpError, type SyncClient } from "./http";
+import { conflictValue2, rotate2, settle2, syncOnce2 } from "./engine2";
 import { needsFullPull, saveHead, setFullPull, writeSync, type SyncConfig } from "./state";
 
 /**
@@ -34,14 +35,20 @@ export interface SyncContext {
 }
 
 export interface SyncReport {
-  /** Keys a pull wrote or deleted here. */
-  applied: SecretRef[];
-  /** Keys this device's push sent and the server accepted. */
-  pushed: SecretRef[];
-  /** Keys with a conflict open after this sync. */
-  conflicts: SecretRef[];
+  /** Values a pull wrote or deleted here. */
+  applied: SyncKey[];
+  /** Values this device's push sent and the server accepted. */
+  pushed: SyncKey[];
+  /** Values with a conflict open after this sync. */
+  conflicts: SyncKey[];
   /** Where the values a pull replaced were saved, if any were. */
   backups: string[];
+  /** Format 2: records that failed a check (signature, name, counter) and were not applied, described without a value. */
+  refused: string[];
+}
+
+export function emptyReport(): SyncReport {
+  return { applied: [], pushed: [], conflicts: [], backups: [], refused: [] };
 }
 
 const key = (ref: SecretRef) => `${ref.scope}\0${ref.key}`;
@@ -80,6 +87,7 @@ function openConflict(syncKey: Buffer, epoch: number, vaultId: string, ref: Secr
 
 /** The other device's value in an open conflict; null when the other device deleted the key. */
 export function conflictValue(ctx: SyncContext, ref: SecretRef, conflict: { rev: number; blob: string | null }): string | null {
+  if (ctx.config.v2) return conflictValue2(ctx, conflict);
   return openConflict(ctx.config.syncKey, ctx.config.epoch, ctx.config.vaultId, ref, conflict.blob);
 }
 
@@ -298,18 +306,23 @@ export async function push(ctx: SyncContext, report: SyncReport): Promise<void> 
 
 /** Pull, then push. Sync spec §8.1. */
 export async function syncOnce(ctx: SyncContext): Promise<SyncReport> {
-  const report: SyncReport = { applied: [], pushed: [], conflicts: [], backups: [] };
+  const report = emptyReport();
+  if (ctx.config.v2) {
+    await syncOnce2(ctx, report);
+    report.conflicts = openConflicts(ctx.vault);
+    return report;
+  }
   await pull(ctx, report);
   await push(ctx, report);
   report.conflicts = openConflicts(ctx.vault);
   return report;
 }
 
-export function openConflicts(vault: Vault): SecretRef[] {
+export function openConflicts(vault: Vault): SyncKey[] {
   return vault.sync
     .rows()
     .filter((r) => r.conflict !== null)
-    .map((r) => ({ scope: r.scope, key: r.key }));
+    .map((r) => (r.environment === "" ? { scope: r.scope, key: r.key } : { scope: r.scope, key: r.key, environment: r.environment }));
 }
 
 /**
@@ -317,7 +330,8 @@ export function openConflicts(vault: Vault): SecretRef[] {
  * other one; `remote` takes the other device's. Every losing value goes into
  * one sync backup, written before any choice is applied. Sync spec §8.4.
  */
-export function settle(ctx: SyncContext, choices: { ref: SecretRef; keep: "local" | "remote" }[], report: SyncReport): void {
+export function settle(ctx: SyncContext, choices: { ref: SyncKey; keep: "local" | "remote" }[], report: SyncReport): void {
+  if (ctx.config.v2) return settle2(ctx, choices, report);
   const plans = choices.flatMap(({ ref, keep }) => {
     const row = ctx.vault.sync.row(ref);
     if (!row?.conflict) return [];
@@ -347,6 +361,7 @@ const ROTATE_ATTEMPTS = 5;
  * pulls and prepares it again.
  */
 export async function rotateKey(ctx: SyncContext, removeDevices: string[], report: SyncReport): Promise<void> {
+  if (ctx.config.v2) return rotate2(ctx, removeDevices, report);
   for (let attempt = 1; ; attempt += 1) {
     try {
       await rotateOnce(ctx, removeDevices, report);
@@ -441,6 +456,8 @@ async function rotateOnce(ctx: SyncContext, removeDevices: string[], report: Syn
   });
 }
 
-export function describe(ref: SecretRef): string {
-  return formatReference(ref.scope, ref.key);
+/** `ks:scope/KEY`, and the environment for a per-environment value. */
+export function describe(ref: SyncKey): string {
+  const reference = formatReference(ref.scope, ref.key);
+  return ref.environment ? `${reference} in ${ref.environment}` : reference;
 }

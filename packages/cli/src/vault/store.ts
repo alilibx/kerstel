@@ -177,8 +177,11 @@ export interface SyncTable {
   /** The server holds `rev` for this value; clears `dirty` only if `change` is still `expectedChange`. */
   adopt(ref: SyncKey, rev: number, expectedChange: number, counter?: number): void;
   setConflict(ref: SyncKey, conflict: { rev: number; blob: string | null } | null): void;
-  /** Keep this device's value over an open conflict: based on the other device's revision, still dirty. */
-  keepLocal(ref: SyncKey, rev: number): void;
+  /**
+   * Keep this device's value over an open conflict: based on the other
+   * device's revision, still dirty, and past its write counter (format 2).
+   */
+  keepLocal(ref: SyncKey, rev: number, counter?: number): void;
   /** Moves a row to the revision a key rotation gave its record, leaving `dirty` as it is. */
   rebase(ref: SyncKey, rev: number): void;
   /**
@@ -619,10 +622,12 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         $c: conflict === null ? null : JSON.stringify(conflict),
       });
     },
-    keepLocal(ref, rev) {
+    keepLocal(ref, rev, counter = 0) {
       actor.chain(); // spawns ps on first use: never while holding the write lock
       db.transaction(() => {
-        db.query(`UPDATE sync_state SET base_rev = $rev, dirty = 1, conflict = NULL WHERE ${MATCH}`).run({ ...where(ref), $rev: rev });
+        db.query(
+          `UPDATE sync_state SET base_rev = $rev, dirty = 1, conflict = NULL, counter = MAX(counter, $counter) WHERE ${MATCH}`,
+        ).run({ ...where(ref), $rev: rev, $counter: counter });
         record("sync", { scope: ref.scope, key: ref.key }, ref.environment || null);
       })();
     },

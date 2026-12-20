@@ -1,7 +1,8 @@
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { cliName } from "../ui/cli-name";
 import { decrypt, encrypt } from "../vault/crypto";
-import { SYNC_VAULT_META, type Vault } from "../vault/store";
+import type { SignedAccessList } from "../../../server/src/access-list";
+import { SYNC_FORMAT_META, SYNC_VAULT_META, type Vault } from "../vault/store";
 import { exportPrivateKey, importPrivateKey, type DeviceKeys } from "./crypto";
 
 /**
@@ -36,7 +37,43 @@ export const SYNC_META = {
   lastTimer: "sync_last_timer",
   /** Set once this device has been told it can't schedule pulls. */
   timerNoted: "sync_timer_noted",
+  /** "2" for a format-2 vault; no row for format 1. */
+  format: SYNC_FORMAT_META,
+  /** Format 2: every slice key this device holds, with its name and epoch, as sealed JSON. */
+  slices: "sync_slices",
+  /** Format 2: the latest access list version this device trusts, as JSON. */
+  accessList: "sync_access_list",
+  /** Format 2: the environment list as this device last synced it, and its revision, as JSON. */
+  directory: "sync_directory",
+  /** Format 2: every owner any trusted access list version named, ID to signing key, as JSON. */
+  signers: "sync_signers",
 } as const;
+
+/** A slice key this device holds. Environments spec §6. */
+export interface SliceState {
+  id: string;
+  /** `scope:env`, or `scope:*` for the scope's shared values. */
+  name: string;
+  epoch: number;
+  key: Buffer;
+}
+
+/** Format 2's own settings. Absent on a format-1 vault. */
+export interface Format2State {
+  slices: SliceState[];
+  /** The latest version this device has checked and trusts. */
+  accessList: SignedAccessList;
+  /** The environment list as last synced: the base of the three-way merge (plan decision 8). */
+  directory: { rev: number; environments: string[] };
+  /**
+   * Every owner a version this device trusted named, ID to Ed25519 key. A
+   * record stays signed by its author until a rotation re-signs it, and an
+   * owner that left with `sync off` is no longer listed: its records still
+   * check out against this. One removed by a rotation holds no current
+   * slice key, so it can't sign anything readable.
+   */
+  signers: Record<string, string>;
+}
 
 export interface SyncConfig {
   /** The server's addresses, at least one, in the order they are tried: its `.local` name and its LAN IP, say. */
@@ -50,14 +87,20 @@ export interface SyncConfig {
   keys: DeviceKeys;
   /** The highest server revision this device has pulled. */
   head: number;
+  /**
+   * Format 2: `syncKey` is the directory key (plan decision 5), and these
+   * are the slices, access list and directory. Null on a format-1 vault.
+   */
+  v2: Format2State | null;
 }
 
-function sealed(value: string, dataKey: Buffer): string {
+/** A value sealed with the data key, as the vault seals sync settings. */
+export function sealed(value: string, dataKey: Buffer): string {
   const { ciphertext, nonce } = encrypt(value, dataKey);
   return `${nonce.toString("base64")}.${ciphertext.toString("base64")}`;
 }
 
-function unsealed(value: string, dataKey: Buffer): string {
+export function unsealed(value: string, dataKey: Buffer): string {
   const [nonce, ciphertext] = value.split(".");
   return decrypt({ nonce: Buffer.from(nonce ?? "", "base64"), ciphertext: Buffer.from(ciphertext ?? "", "base64") }, dataKey);
 }
@@ -114,6 +157,31 @@ export function loadSync(vault: Vault, dataKey: Buffer): SyncConfig | null {
       enc: open(SYNC_META.encKey, importPrivateKey),
     },
     head: Number(get(SYNC_META.head) ?? "0"),
+    v2: get(SYNC_META.format) === "2" ? readFormat2(need, open) : null,
+  };
+}
+
+function readFormat2(need: (k: string) => string, open: <T>(k: string, read: (text: string) => T) => T): Format2State {
+  const slices = open(SYNC_META.slices, (text) =>
+    (JSON.parse(text) as { id: string; name: string; epoch: number; key: string }[]).map((s) => ({
+      id: s.id,
+      name: s.name,
+      epoch: s.epoch,
+      key: Buffer.from(s.key, "base64"),
+    })),
+  );
+  const json = <T>(k: string): T => {
+    try {
+      return JSON.parse(need(k)) as T;
+    } catch {
+      throw new SyncSettingsError(`damaged (${k} cannot be read)`);
+    }
+  };
+  return {
+    slices,
+    accessList: json(SYNC_META.accessList),
+    directory: json(SYNC_META.directory),
+    signers: json(SYNC_META.signers),
   };
 }
 
@@ -179,6 +247,18 @@ export function writeSync(vault: Vault, dataKey: Buffer, config: SyncConfig): vo
   vault.setMeta(SYNC_META.signKey, sealed(exportPrivateKey(config.keys.sign), dataKey));
   vault.setMeta(SYNC_META.encKey, sealed(exportPrivateKey(config.keys.enc), dataKey));
   vault.setMeta(SYNC_META.head, String(config.head));
+  if (config.v2) {
+    const slices = config.v2.slices.map((s) => ({ id: s.id, name: s.name, epoch: s.epoch, key: s.key.toString("base64") }));
+    vault.setMeta(SYNC_META.slices, sealed(JSON.stringify(slices), dataKey));
+    vault.setMeta(SYNC_META.accessList, JSON.stringify(config.v2.accessList));
+    vault.setMeta(SYNC_META.directory, JSON.stringify(config.v2.directory));
+    vault.setMeta(SYNC_META.signers, JSON.stringify(config.v2.signers));
+    vault.setMeta(SYNC_META.format, "2");
+  } else {
+    for (const k of [SYNC_META.format, SYNC_META.slices, SYNC_META.accessList, SYNC_META.directory, SYNC_META.signers]) {
+      vault.deleteMeta(k);
+    }
+  }
   vault.setMeta(SYNC_META.vaultId, config.vaultId);
 }
 

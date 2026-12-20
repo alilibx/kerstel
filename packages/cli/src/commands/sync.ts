@@ -176,7 +176,7 @@ function isUnpinnedSelfSigned(error: unknown): boolean {
   return /self[- ]signed/i.test(error.message);
 }
 
-const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [] });
+const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [], refused: [] });
 
 export const isInteractive = (deps: SyncDeps) => deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
 
@@ -424,7 +424,7 @@ export async function enableSync(
       o.token ?? (process.env.KERSTEL_SYNC_ENROLL_TOKEN || null),
     );
 
-    const config: SyncConfig = { servers, pin, vaultId, deviceId, epoch: 1, syncKey, keys, head: 0 };
+    const config: SyncConfig = { servers, pin, vaultId, deviceId, epoch: 1, syncKey, keys, head: 0, v2: null };
     // Checked again where sync turns on: an environment added in another
     // terminal while this waited would otherwise sync without its values.
     ctx.vault.transaction(() => {
@@ -1314,6 +1314,7 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       syncKey: openSyncKey(sealed.sealedKey, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
       keys,
       head: 0,
+      v2: null,
     };
     // One transaction: the settings, every secret here marked to merge, and a
     // full pull owed. An interrupted join finishes on the next sync.
