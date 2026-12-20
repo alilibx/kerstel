@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import "../ui/blocks.js";
 
-const { outputRange, readLines, promptAbove, promptBelow } = (globalThis as any).KTBlocks;
+const { outputRange, readLines, tailEnd, promptAbove, promptBelow } = (globalThis as any).KTBlocks;
 
 /** A stand-in for xterm's buffer: rows of text, some marked as wrapped from the row above. */
 function buffer(rows: (string | [string, "wrapped"])[]) {
@@ -14,6 +14,7 @@ function buffer(rows: (string | [string, "wrapped"])[]) {
       const [text, wrapped] = Array.isArray(r) ? [r[0], true] : [r, false];
       return {
         isWrapped: wrapped,
+        getCell: (x: number) => ({ getWidth: () => 1, getChars: () => text[x] ?? "" }),
         translateToString: (trim: boolean, start = 0, end = text.length) => {
           const t = text.slice(start, end);
           return trim ? t.replace(/\s+$/, "") : t;
@@ -29,7 +30,7 @@ describe("output range", () => {
   });
 
   test("output without a final newline includes the cursor's line, up to the cursor", () => {
-    expect(outputRange(3, 3, 5)).toEqual({ first: 3, last: 3, lastX: 5 });
+    expect(outputRange(3, 3, 5)).toEqual({ first: 3, last: 3, tail: 5 });
   });
 
   test("a command that printed nothing has no output", () => {
@@ -50,6 +51,16 @@ describe("reading output", () => {
   test("stops the last line where the command ended, before the next prompt", () => {
     const b = buffer(["$ printf hi", "hi$ "]);
     expect(readLines(b, 1, 1, 2)).toEqual(["hi"]);
+  });
+
+  test("still stops before the prompt after the line rewraps", () => {
+    // "abcdefgh" then the prompt "$ ", first on one wide row, then rewrapped at 4 columns.
+    expect(readLines(buffer(["abcdefgh$ "]), 0, 0, 8)).toEqual(["abcdefgh"]);
+    const narrow = buffer(["abcd", ["efgh", "wrapped"], ["$ ", "wrapped"]]);
+    expect(readLines(narrow, 0, 0, 8)).toEqual(["abcdefgh"]); // the end mark stayed on the first row
+    expect(readLines(narrow, 0, 1, 8)).toEqual(["abcdefgh"]);
+    expect(tailEnd(narrow, 0, 0, 8, 4)).toEqual({ row: 2, x: 0 });
+    expect(tailEnd(buffer(["abcdefgh$ "]), 0, 0, 8, 10)).toEqual({ row: 0, x: 8 });
   });
 
   test("keeps blank lines inside the output", () => {

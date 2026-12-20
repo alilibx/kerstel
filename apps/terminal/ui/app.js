@@ -535,7 +535,9 @@
 
   function selectOutput() {
     const pane = active();
-    if (pane && !pane.selectOutput(pane.blockInView())) toast("No command output to select here.");
+    if (!pane) return;
+    if (pane.fullScreen) toast("Leave the full-screen program first.");
+    else if (!pane.selectOutput(pane.blockInView())) toast("No command output to select here.");
   }
 
   // ---------- window actions ----------

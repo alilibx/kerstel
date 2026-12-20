@@ -51,7 +51,7 @@
       this.programTitle = ""; // set by a running program (OSC 0/2), e.g. vim or ssh
       this.history = [];      // this pane's recent commands, newest first
       this.running = null;    // { marker, cmd, start, out }
-      this.blocks = [];       // finished commands: { cmd, code, at, out, end, endX } (markers)
+      this.blocks = [];       // finished commands: { cmd, code, at, out, end, tail } (markers)
       this.prompts = [];      // a marker at each prompt, for jumping between them
       this.lastDivider = -1;  // buffer line of the last divider, to avoid doubles
       this.session = null;
@@ -178,7 +178,7 @@
           const ran = this.running;
           const code = Number(arg ?? 0);
           const ms = performance.now() - ran.start;
-          const block = { cmd: ran.cmd, code, at: ran.marker, out: ran.out, end: term.registerMarker(0), endX: term.buffer.active.cursorX };
+          const block = { cmd: ran.cmd, code, at: ran.marker, out: ran.out, end: term.registerMarker(0), tail: this.tailHere() };
           this.blocks = this.blocks.filter((b) => !b.at?.isDisposed).slice(-499);
           this.blocks.push(block);
           this.showStatus(ran, code, ms, block);
@@ -288,16 +288,38 @@
     }
 
     // ---------- commands as blocks ----------
+    // Commands run on the normal screen, so their marks and text are read from
+    // it, even while a full-screen program such as vim has the other one.
+
+    /** True while a full-screen program (vim, less, htop) is showing. */
+    get fullScreen() { return this.term.buffer.active.type === "alternate"; }
+
+    /**
+     * How many characters of the cursor's line come before the cursor: the part
+     * of output with no final newline that shares its line with the next prompt.
+     */
+    tailHere() {
+      const b = this.term.buffer.normal;
+      if (b.cursorX === 0) return 0;
+      const row = b.baseY + b.cursorY;
+      let start = row;
+      while (start > 0 && b.getLine(start)?.isWrapped) start--;
+      let text = "";
+      for (let r = start; r < row; r++) text += b.getLine(r)?.translateToString(false) ?? "";
+      text += b.getLine(row)?.translateToString(false, 0, b.cursorX) ?? "";
+      return text.length;
+    }
+
     /** The lines a finished command's output covers, or null. */
     outputRange(block) {
       const line = (m) => (m && !m.isDisposed ? m.line : -1);
-      return KTBlocks.outputRange(line(block.out), line(block.end), block.endX);
+      return KTBlocks.outputRange(line(block.out), line(block.end), block.tail);
     }
 
     /** A finished command's output, as lines of text (empty when it printed nothing). */
     output(block) {
       const r = this.outputRange(block);
-      return r ? KTBlocks.readLines(this.term.buffer.active, r.first, r.last, r.lastX) : [];
+      return r ? KTBlocks.readLines(this.term.buffer.normal, r.first, r.last, r.tail) : [];
     }
 
     /** The last command that finished and is still in the scrollback. */
@@ -308,7 +330,7 @@
 
     /** The command at or above the last prompt in view. */
     blockInView() {
-      const b = this.term.buffer.active;
+      const b = this.term.buffer.normal;
       const bottom = b.viewportY + this.term.rows - 1;
       for (let i = this.blocks.length - 1; i >= 0; i--) {
         const at = this.blocks[i].at;
@@ -319,17 +341,22 @@
 
     /** Selects a command's output, scrolling to it if needed. False when it printed nothing. */
     selectOutput(block) {
-      const r = block && this.outputRange(block);
+      const r = !this.fullScreen && block && this.outputRange(block);
       if (!r) return false;
-      if (r.lastX === undefined) this.term.selectLines(r.first, r.last);
-      else this.term.select(0, r.first, (r.last - r.first) * this.term.cols + r.lastX); // stop before the prompt
-      const b = this.term.buffer.active;
+      if (r.tail === undefined) this.term.selectLines(r.first, r.last);
+      else {
+        // Stop before the prompt that shares the last line.
+        const end = KTBlocks.tailEnd(this.term.buffer.normal, r.first, r.last, r.tail, this.term.cols);
+        this.term.select(0, r.first, (end.row - r.first) * this.term.cols + end.x);
+      }
+      const b = this.term.buffer.normal;
       if (r.first < b.viewportY || r.first > b.viewportY + this.term.rows - 1) this.term.scrollToLine(r.first);
       return true;
     }
 
     /** Scrolls to the prompt above (-1) or below (1) the top of the view. */
     jumpToPrompt(dir) {
+      if (this.fullScreen) return;
       const lines = this.prompts.filter((m) => !m.isDisposed).map((m) => m.line);
       const top = this.term.buffer.active.viewportY;
       const line = dir < 0 ? KTBlocks.promptAbove(lines, top) : KTBlocks.promptBelow(lines, top);
