@@ -172,6 +172,8 @@ export interface Vault {
   makePerEnvironment(ref: SecretRef, environments: string[]): void;
   /** Replaces every per-environment value of a key with one shared value, in one transaction. */
   makeShared(ref: SecretRef, value: string): void;
+  /** Replaces every value of a key, shared or not, with these per-environment values, in one transaction. */
+  setPerEnvironment(ref: SecretRef, values: Record<string, string>): void;
   /** Sorted. */
   listEnvironments(): string[];
   addEnvironment(name: string): void;
@@ -599,6 +601,23 @@ export function openVault(dataKey: Buffer, file?: string, options: { actor?: Aud
         writeSecret(ref, value, SHARED);
         touch(ref);
         record("set", ref, null);
+      }).immediate();
+    },
+
+    setPerEnvironment(ref: SecretRef, values: Record<string, string>): void {
+      actor.chain(); // spawns ps on first use: never while holding the write lock
+      db.transaction(() => {
+        syncRefuses(`Can't give ${label(ref)} a value per environment`);
+        for (const environment of rowsOf(ref)) {
+          if (environment in values) continue;
+          deleteSecret(ref, environment);
+          record("remove", ref, environment === SHARED ? null : environment);
+        }
+        for (const [environment, value] of Object.entries(values)) {
+          writeSecret(ref, value, environment);
+          record("set", ref, environment);
+        }
+        touch(ref);
       }).immediate();
     },
 
