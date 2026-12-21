@@ -30,6 +30,7 @@
   let settings = { fontFamily: "", fontSize: KTSettings.SIZE_DEFAULT, appearance: "system", optionAsMeta: true, notifyAfter: 10, reopen: true, hints: true };
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   const themeName = () => KTTheme.resolve(settings.appearance, systemDark.matches);
+  let shownTheme = themeName(); // what the panes show, to tell when the system switched
   /** What a pane takes from the settings: its colours, font and Option key. */
   const look = () => ({ colors: KTTheme.of(themeName()), fontFamily: KTSettings.fontStack(settings.fontFamily), optionAsMeta: settings.optionAsMeta });
   document.documentElement.dataset.theme = themeName();
@@ -577,16 +578,17 @@
   /** Makes this window match `next`, whichever window changed it. */
   function applySettings(next) {
     const old = settings;
-    const oldTheme = themeName();
     settings = { ...settings, ...next };
     const theme = themeName();
+    const themeChanged = theme !== shownTheme;
+    shownTheme = theme;
     document.documentElement.dataset.theme = theme;
     if (old.appearance !== settings.appearance) {
       appWindow.setTheme(settings.appearance === "system" ? null : settings.appearance).catch(() => {});
     }
     const panes = everyPane();
     if (old.fontSize !== settings.fontSize) for (const p of panes) p.setFontSize(settings.fontSize);
-    if (oldTheme !== theme || old.fontFamily !== settings.fontFamily || old.optionAsMeta !== settings.optionAsMeta) {
+    if (themeChanged || old.fontFamily !== settings.fontFamily || old.optionAsMeta !== settings.optionAsMeta) {
       const l = look();
       for (const p of panes) p.setLook(l);
     }
@@ -600,9 +602,16 @@
     }
     if (!sheet.hidden) renderSettings();
   }
+  // Answers and events can cross: keep only what is newer than what this window has.
+  let settingsRevision = -1;
+  function takeSettings(update) {
+    if (!update || update.revision < settingsRevision) return;
+    settingsRevision = update.revision;
+    applySettings(update.settings);
+  }
   /** Changes settings in every window. */
   function changeSettings(changes) {
-    return invoke("settings_set", { changes }).then(applySettings, (e) => toast(String(e), "bad"));
+    return invoke("settings_set", { changes }).then(takeSettings, (e) => toast(String(e), "bad"));
   }
   // Appearance "System" follows the system as it switches between light and dark.
   systemDark.addEventListener("change", () => applySettings({}));
@@ -1280,19 +1289,19 @@
     // The first launch with settings.json brings over what this browser storage
     // kept before, and writes the file even with nothing to bring, so a later
     // launch never takes a new install for an earlier version.
+    // Listening first, so a change another window makes meanwhile isn't missed.
+    await window.__TAURI__.webviewWindow?.getCurrentWebviewWindow().listen("settings", (e) => takeSettings(e.payload)).catch(() => {});
     const loaded = await invoke("settings_get").catch(() => null);
-    if (loaded) {
-      let next = loaded.settings;
-      const earlier = KTSettings.fromPrefs(earlierPrefs);
-      if (loaded.fresh) {
-        next = (await invoke("settings_set", { changes: earlier }).catch(() => null)) ?? next;
+    takeSettings(loaded);
+    if (loaded?.fresh) {
+      const saved = await invoke("settings_set", { changes: KTSettings.fromPrefs(earlierPrefs) }).catch(() => null);
+      takeSettings(saved);
+      if (saved) { // only once they are safe in settings.json
         const kept = readPrefs();
         for (const key of ["fontSize", "hideHints", "notifyAfter", "reopen"]) delete kept[key];
         try { localStorage.setItem("kerstel-terminal", JSON.stringify(kept)); } catch {}
       }
-      applySettings(next);
     }
-    window.__TAURI__.webviewWindow?.getCurrentWebviewWindow().listen("settings", (e) => applySettings(e.payload)).catch(() => {});
     // After a reload of this page, end the shells its earlier load left behind.
     await invoke("pty_reset_window").catch(() => {});
     const start = window.__KT_START__ ?? {};

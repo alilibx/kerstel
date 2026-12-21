@@ -106,46 +106,52 @@ fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
 
 #[derive(Default)]
 pub struct Store {
-    /// None until a file exists: the first window then brings over its old preferences.
-    current: Mutex<Option<Settings>>,
+    /// None until a file exists: the first window then brings over its old
+    /// preferences. With it, how many changes there have been, so a window can
+    /// tell an older answer from a newer one.
+    current: Mutex<(Option<Settings>, u64)>,
     path: Mutex<Option<PathBuf>>,
 }
 
 impl Store {
     pub fn load(&self, app: &AppHandle) {
         let path = app.path().app_config_dir().ok().map(|d| d.join("settings.json"));
-        *self.current.lock().unwrap() = path.as_deref().and_then(read);
+        self.current.lock().unwrap().0 = path.as_deref().and_then(read);
         *self.path.lock().unwrap() = path;
     }
 }
 
-#[derive(Serialize)]
-pub struct Loaded {
+/// The settings, as `settings_get`, `settings_set` and the `settings` event give them.
+#[derive(Serialize, Clone)]
+pub struct Update {
     settings: Settings,
+    /// Counts the changes: a window keeps the answer with the highest.
+    revision: u64,
     /// True when nothing has been saved yet.
     fresh: bool,
 }
 
 #[tauri::command]
-pub fn settings_get(store: tauri::State<'_, Store>) -> Loaded {
-    let current = store.current.lock().unwrap().clone();
-    Loaded { fresh: current.is_none(), settings: current.unwrap_or_default() }
+pub fn settings_get(store: tauri::State<'_, Store>) -> Update {
+    let (current, revision) = store.current.lock().unwrap().clone();
+    Update { fresh: current.is_none(), settings: current.unwrap_or_default(), revision }
 }
 
 /// Changes some settings, saves them, and tells every window.
 #[tauri::command]
-pub fn settings_set(app: AppHandle, store: tauri::State<'_, Store>, changes: Value) -> Result<Settings, String> {
-    let next = {
+pub fn settings_set(app: AppHandle, store: tauri::State<'_, Store>, changes: Value) -> Result<Update, String> {
+    let update = {
         let mut current = store.current.lock().unwrap();
-        let next = current.clone().unwrap_or_default().merged(&changes);
+        let next = current.0.clone().unwrap_or_default().merged(&changes);
         if let Some(path) = store.path.lock().unwrap().as_deref() {
             write(path, &next).map_err(|e| format!("Couldn't save settings: {e}"))?;
         }
-        *current = Some(next.clone());
-        next
+        current.0 = Some(next.clone());
+        current.1 += 1;
+        Update { settings: next, revision: current.1, fresh: false }
     };
-    let _ = app.emit("settings", &next);
-    Ok(next)
+    let _ = app.emit("settings", &update);
+    Ok(update)
 }
 
 #[cfg(test)]
