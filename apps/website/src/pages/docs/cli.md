@@ -103,7 +103,7 @@ Once sync is on, it runs in the background too. After `set`, `rm`, `init`, `move
 
 ### Machines
 
-A machine is a server, a CI runner, or an agent's sandbox that gets only the projects and environments you grant it, enforced by encryption: the server seals it the key of each granted project and environment, and of that project's values shared by every environment, and no other. It never holds the key that opens your device names or environment list. Machines need the sync format that carries environments (`kerstel sync upgrade`) and a `kerstel-server` from 0.7.1 or later. Add and look after machines from one of your own devices; a machine can't add one.
+A machine is a server, a CI runner, or an agent's sandbox that gets only the projects and environments you grant it, enforced by encryption: the server seals it the key of each granted project and environment, and of that project's values shared by every environment, and no other. It never holds the key that opens your device names or environment list. Machines need the sync format that carries environments (`kerstel sync upgrade`) and a `kerstel-server` from 0.8.0 or later. Add and look after machines from one of your own devices; a machine can't add one.
 
 | Command | What it does |
 | --- | --- |
