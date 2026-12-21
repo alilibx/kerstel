@@ -1,4 +1,5 @@
 import { openContext } from "../context";
+import { machineRefusesCommand } from "../sync/machine";
 import { DESTINATION_CHOICES, isSafeToDisplay } from "../init/classify";
 import { loadEnvFiles } from "../init/collect";
 import { detectProject } from "../init/detect";
@@ -162,6 +163,11 @@ export async function runMove(options: MoveOptions, prompter: Prompter | null): 
 
   const ctx = await openContext();
   try {
+    const refused = machineRefusesCommand(ctx.vault, "ks move");
+    if (refused) {
+      fail(refused);
+      return 1;
+    }
     const vault = ctx.vault;
     // The scope `init` registered for this root is the best witness: with
     // only plain values in the files, the files cannot say it was `--scope

@@ -3,6 +3,7 @@ import { SKIP_REASON_TEXT } from "../init/script-shell";
 import type { ProjectStatus } from "../init/status";
 import { printable } from "../output";
 import { STALE_SYNC_MS, type SyncGlance } from "../sync/background";
+import type { MachineAccess } from "../sync/machine";
 import type { TimerStatus } from "../sync/timer";
 import { compareVersions, isOlderRelease } from "../update/versions";
 
@@ -58,6 +59,8 @@ export interface DoctorFacts {
   now?: number;
   /** The version the sync server this device installed answers with. Gathered only with an install record and sync on; null when it did not answer. */
   serverVersion?: string | null;
+  /** On a machine: what it was granted, from the access list it trusts. Omitted elsewhere. */
+  machine?: MachineAccess | null;
 }
 
 /** "macos" -> "macOS Keychain", etc. Falls back to the raw name if new. */
@@ -457,6 +460,24 @@ function envFilesCheck(project: ProjectStatus): Check | null {
   };
 }
 
+/** Machines spec §8: what this machine may read, and when that ends. Only on a machine. */
+function accessCheck(facts: DoctorFacts): Check | null {
+  const machine = facts.machine;
+  if (!machine) return null;
+  const parts = [`a machine · ${machine.grants.length === 0 ? "no grants" : machine.grants.join(", ")}`];
+  if (machine.noReveal) parts.push("no reveal");
+  const fix = "one of your own devices can give it a new end time";
+  if (machine.expiresAt === null) return { group: "machine", status: "info", label: "Access", detail: parts.join(" · ") };
+  const now = facts.now ?? Date.now();
+  const at = new Date(machine.expiresAt).toLocaleString();
+  if (machine.expiresAt <= now) {
+    return { group: "machine", status: "problem", label: "Access", detail: `${parts.join(" · ")} · ended ${at}`, fix };
+  }
+  parts.push(`until ${at}`);
+  if (machine.expiresAt - now < 86_400_000) return { group: "machine", status: "warn", label: "Access", detail: `${parts.join(" · ")}, in under a day`, fix };
+  return { group: "machine", status: "info", label: "Access", detail: parts.join(" · ") };
+}
+
 /** Spec §6. Order matches the mockup: machine checks, then project checks. */
 export function gatherChecks(facts: DoctorFacts): Check[] {
   const checks: Check[] = [
@@ -469,6 +490,9 @@ export function gatherChecks(facts: DoctorFacts): Check[] {
 
   const sync = syncCheck(facts);
   if (sync) checks.push(sync);
+
+  const access = accessCheck(facts);
+  if (access) checks.push(access);
 
   const environment = environmentCheck(facts);
   if (environment) checks.push(environment);

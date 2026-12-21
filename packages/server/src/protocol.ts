@@ -46,6 +46,8 @@ export const TIMING = {
   /** A signed request's timestamp may be this far from the server's clock. */
   clockSkewMs: 5 * 60_000,
   pairingTtlMs: 10 * 60_000,
+  /** The longest a pairing slot may stay open: `machine add --valid 24h`. */
+  pairingMaxTtlMs: 24 * 60 * 60_000,
   /** Tombstones older than this are dropped; a device further behind does a full pull. */
   tombstoneTtlMs: 90 * 24 * 60 * 60_000,
 } as const;
@@ -232,8 +234,11 @@ export interface PushResponse {
 export interface AddDeviceBody {
   device: DeviceInput;
   epoch: number;
-  /** The current sync key, sealed to `device.encPub`. */
-  sealedKey: string;
+  /**
+   * The current sync key (format 1) or directory key (format 2), sealed to
+   * `device.encPub`. Left out for a machine, which holds no directory key.
+   */
+  sealedKey?: string;
   /** The pairing slot this device answered, which is marked accepted. */
   pairingId?: string;
   /** Format 2: the next access list version, with the new device in it. */

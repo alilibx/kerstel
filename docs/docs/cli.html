@@ -182,7 +182,7 @@
 </tr>
 <tr>
 <td><code>kerstel env use &lt;name&gt;</code> / <code>--reset</code></td>
-<td>Pick the environment for the project checkout you&#39;re in, or go back to the default. <code>--env</code> and <code>KERSTEL_ENV</code> still override it for one command.</td>
+<td>Pick the environment for the project checkout you&#39;re in, or go back to the default. <code>--env</code> and <code>KERSTEL_ENV</code> still override it for one command. On a machine, which can&#39;t run <code>init</code>, it also registers the folder you&#39;re in as a checkout, named after its <code>package.json</code> or folder.</td>
 </tr>
 <tr>
 <td><code>kerstel ui</code></td>
@@ -254,7 +254,7 @@
 </tr>
 <tr>
 <td><code>kerstel sync devices</code></td>
-<td>Every device in the vault: its name and platform (opened here), its key fingerprint, when it was added, and when it last synced. A device whose listed keys don&#39;t match the ones sealed with its name is marked unverified: no device in the vault added it with those keys. After another device replaces the sync key, names show as sealed with a newer key until this device runs <code>kerstel sync</code>. <code>--json</code> prints an array of <code>{ name, platform, verified, fingerprint, addedAt, lastSeen, thisDevice }</code>; <code>name</code> is <code>null</code> when this device can&#39;t open it.</td>
+<td>Every device in the vault: its name and platform (opened here), its key fingerprint, when it was added, and when it last synced. A device whose listed keys don&#39;t match the ones sealed with its name is marked unverified: no device in the vault added it with those keys. After another device replaces the sync key, names show as sealed with a newer key until this device runs <code>kerstel sync</code>. A machine is marked <code>machine</code>. <code>--json</code> prints an array of <code>{ name, platform, verified, fingerprint, addedAt, lastSeen, thisDevice, role }</code>, where <code>role</code> is <code>owner</code> or <code>machine</code>; <code>name</code> is <code>null</code> when this device can&#39;t open it.</td>
 </tr>
 <tr>
 <td><code>kerstel sync add-device</code></td>
@@ -301,7 +301,34 @@
 <td>Remove the server. It asks first, and asks again before it deletes the database; the default is to keep it. Needs a terminal.</td>
 </tr>
 </tbody></table>
-</div><h2>Daemon and diagnostics</h2>
+</div><h3>Machines</h3>
+<p>A machine is a server, a CI runner, or an agent&#39;s sandbox that gets only the projects and environments you grant it, enforced by encryption: the server seals it the key of each granted project and environment, and of that project&#39;s values shared by every environment, and no other. It never holds the key that opens your device names or environment list. Machines need the sync format that carries environments (<code>kerstel sync upgrade</code>) and a <code>kerstel-server</code> from 0.7.1 or later. Add and look after machines from one of your own devices; a machine can&#39;t add one.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>kerstel machine add &lt;name&gt; --grant &lt;project:env&gt;[,…] [--write] [--expires &lt;when&gt;] [--valid &lt;time&gt;]</code></td>
+<td>Show one <code>kerstel machine join ks1-…</code> line to run on the machine, and copy it to the clipboard when it can. <code>--grant</code> takes a project and an environment the vault has, such as <code>myapp:prod</code>, and can be repeated or comma-separated. A machine reads only what it&#39;s granted, unless <code>--write</code>, which lets it change its environments&#39; values, never a value shared by every environment. <code>--expires</code> takes <code>30m</code>, <code>8h</code>, <code>7d</code>, or a date such as <code>2027-01-31</code>: from then on the server refuses the machine. The line works once and for 10 minutes, or as long as <code>--valid</code> says, from <code>1m</code> to <code>24h</code>, so treat it as a secret until it&#39;s used: anyone who has it can join as that machine. The name is letters, digits, <code>.</code>, <code>_</code> and <code>-</code>, and no device or machine may already have it. It waits for the machine to join; you can stop waiting, and this device&#39;s next <code>kerstel sync</code> adds the machine once it answers, while the line still works.</td>
+</tr>
+<tr>
+<td><code>kerstel machine join [&lt;value&gt; | -]</code></td>
+<td>On the machine: join with the line <code>machine add</code> showed. Pass it as an argument, <code>-</code> to read it from stdin, or nothing to paste it at a hidden prompt. It joins only from an empty vault, checks that what it receives is what your device confirmed, then pulls what it was granted and says what it can read, such as <code>This machine can read myapp in prod (12 keys).</code> A machine granted one environment uses it everywhere; one granted several picks per checkout: run <code>kerstel env use &lt;name&gt;</code> in the project&#39;s folder. On a machine, <code>set</code> and <code>rm</code> refuse a value it may not change, and <code>env add</code>, <code>env rm</code>, <code>env rename</code>, <code>init</code> and <code>move</code> refuse outright. <code>sync join</code> refuses a machine&#39;s line, and <code>machine join</code> refuses a device&#39;s.</td>
+</tr>
+<tr>
+<td><code>kerstel machine ls [--json]</code></td>
+<td>Every machine, with its grants, its end time and when it last synced, then the ones still waiting to join. On a machine, what it may read. <code>--json</code> prints an array of <code>{ name, grants, expiresAt, noReveal, lastSeen, version, joined }</code>. On a machine, it prints one entry for itself, with <code>thisMachine: true</code> and <code>name</code> null, since only your own devices can open names.</td>
+</tr>
+<tr>
+<td><code>kerstel machine show &lt;name&gt;</code></td>
+<td>One machine: its end time, when it last synced, and each grant with the names of the keys it covers, never a value.</td>
+</tr>
+</tbody></table>
+</div><p>A machine shows in <code>sync devices</code> too, and <code>doctor</code> on a machine has an <strong>Access</strong> row: what it was granted, a warning in the day before its end time, and a problem once it has passed. <code>sync off</code> on a machine stops it syncing and keeps what it pulled; it stays in the vault until one of your devices removes it with <code>kerstel sync remove-device &lt;name&gt;</code>.</p>
+<h2>Daemon and diagnostics</h2>
 <div class="table-wrap"><table>
 <thead>
 <tr>

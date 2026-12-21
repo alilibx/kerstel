@@ -1,4 +1,5 @@
 import { openContext, type CliContext } from "../context";
+import { machineRefusal } from "../sync/machine";
 import { chooseEnvironment, environmentFor, issueTicket, lookupFailure, takeEnvFlag } from "../environment";
 import { currentDir } from "../current-dir";
 import { vaultPath } from "../paths";
@@ -134,6 +135,13 @@ function storeValue(
   const { vault } = ctx;
   const reference = formatReference(ref.scope, ref.key);
   const current = vault.describeSecret(ref);
+  // Spec §8.3: a machine changes only one environment's value, and only where it may write.
+  // A shared value, or --per-env on one, would change what every environment reads.
+  const refused = machineRefusal(vault, ctx.dataKey, ref.scope, options.env !== undefined && current?.environments !== null ? options.env : "");
+  if (refused) {
+    fail(refused);
+    return 1;
+  }
 
   if (options.env !== undefined) {
     const environments = vault.listEnvironments();
@@ -360,6 +368,11 @@ export async function rmCommand(rawArgs: string[]): Promise<number> {
   const ctx = await openContext();
   try {
     const current = ctx.vault.describeSecret(ref);
+    const refused = machineRefusal(ctx.vault, ctx.dataKey, ref.scope, flags.env ?? (current?.environments === null ? "" : null));
+    if (refused) {
+      fail(refused);
+      return 1;
+    }
     if (flags.env !== undefined) {
       if (current?.environments === null) {
         fail(`${reference} has one value for every environment, so there is no ${flags.env} value to remove on its own. Remove it everywhere without --env.`);
