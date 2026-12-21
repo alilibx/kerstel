@@ -77,6 +77,7 @@ export type ErrorCode =
   | "rate_limited"
   | "format_upgraded"
   | "devices_outdated"
+  | "machine_expired"
   | "internal";
 
 export interface ErrorBody {
@@ -343,6 +344,42 @@ export interface RotateBodyV2 extends Omit<RotateBody, "records"> {
   directoryRev: number;
   /** Required for an upgrade from format 1: see `KeysResponse.upgradeProof`. */
   upgradeProof?: string;
+}
+
+/**
+ * Format 2: changing who may read or write which slice without replacing a
+ * key (machines plan decision 1): a grant, an end time moved, or write access
+ * taken away while read stays. Owners only.
+ */
+export interface ChangeAccessBody {
+  /** The next version: the same devices, keys and roles, every owner's entry unchanged. */
+  accessList: SignedAccessList;
+  /** For each machine, the key of every slice it reads now and didn't before, sealed to it: device ID to slice ID to seal. */
+  sliceKeys: Record<string, Record<string, string>>;
+  /**
+   * Records an owner signed again, because the machine that signed them may no
+   * longer write (spec §8.5). Each replaces the record at `baseRev`; any
+   * conflict refuses the whole change with 409 `vault_moved`.
+   */
+  records?: PushRecord[];
+}
+
+/**
+ * Format 2: new keys for only the slices some device can no longer read
+ * (machines plan decision 2), as when a machine is removed or loses a grant.
+ * The vault's epoch and the directory stay. Owners only.
+ */
+export interface RotateSlicesBody {
+  /** The next version, without `removeDevices`. */
+  accessList: SignedAccessList;
+  /** The vault head the caller pulled up to; 409 `vault_moved` when it moved on. */
+  baseRevision: number;
+  /** Machines to remove. One of your devices is removed with `POST /epochs`, which replaces every key. */
+  removeDevices: string[];
+  /** Exactly the slices some device could read before and can't after, each at its next epoch. */
+  slices: SliceInput[];
+  /** Every record in those slices, re-encrypted and re-signed, with its new ID. */
+  records: { id: string; slice: string; blob: string }[];
 }
 
 export interface DirectoryOut {

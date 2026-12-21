@@ -424,6 +424,254 @@ export function createFormat2(ctx: Format2Context) {
     }
   }
 
+  // ---- Machines: changing access ---------------------------------------------
+
+  /** The slices of `slices` that `deviceId` may read under `list`, by grant: an end time doesn't take keys away. */
+  const readableBy = (list: AccessList, slices: { id: string }[], deviceId: string): string[] =>
+    slices.filter((s) => readersOf(list, s.id).includes(deviceId)).map((s) => s.id);
+
+  /**
+   * `next` keeps `previous`'s devices, less `removed`, with the same keys and
+   * roles, and every owner's entry exactly as it was: only machines' grants,
+   * end times and flags change here.
+   */
+  function onlyMachinesChange(previous: AccessList, next: AccessList, removed: string[], what: string): void {
+    const kept = previous.devices.filter((d) => !removed.includes(d.id));
+    if (!sameSet(kept.map((d) => d.id), next.devices.map((d) => d.id))) {
+      fail(400, "bad_request", `${what} must keep the vault's devices${removed.length > 0 ? ", less the ones it removes" : ""}.`);
+    }
+    for (const before of kept) {
+      const after = entryOf(next, before.id)!;
+      if (after.role !== before.role || after.signPub !== before.signPub || after.encPub !== before.encPub) {
+        fail(400, "bad_request", `${what} must not change a device's keys or role.`);
+      }
+      if (before.role === "owner" && JSON.stringify(after) !== JSON.stringify(before)) {
+        fail(400, "bad_request", `${what} must not change an owner's entry.`);
+      }
+    }
+  }
+
+  /** Re-signed records for `push`'s shape, checked. */
+  function resignedRecords(value: unknown) {
+    const records = array(value ?? [], "records", LIMITS.recordsPerVault).map((v, i) => {
+      const r = object(v, `records[${i}]`);
+      if (r.gone !== undefined && typeof r.gone !== "boolean") fail(400, "bad_request", `records[${i}].gone must be true or false.`);
+      return {
+        id: id(r.id, `records[${i}].id`),
+        baseRev: count(r.baseRev, `records[${i}].baseRev`),
+        slice: id(r.slice, `records[${i}].slice`),
+        sliceEpoch: count(r.sliceEpoch, `records[${i}].sliceEpoch`),
+        blob: sealed(r.blob, `records[${i}].blob`, LIMITS.recordBytes),
+        gone: r.gone === true,
+      };
+    });
+    unique(
+      records.map((r) => r.id),
+      "records",
+    );
+    return records;
+  }
+
+  /**
+   * A grant, a new end time, or write access taken away while read stays
+   * (machines plan decision 1): the next list, the keys of slices a machine
+   * now reads, and records an owner signed again. No key is replaced, so no
+   * device may lose read access here.
+   */
+  function changeAccess(caller: CallerRow, body: Json): Response {
+    const signed = signedAccessList(body.accessList, "accessList");
+    const keyEntries = Object.entries(object(body.sliceKeys ?? {}, "sliceKeys"));
+    if (keyEntries.length > LIMITS.devicesPerVaultV2) fail(413, "too_large", `sliceKeys holds more than ${LIMITS.devicesPerVaultV2} devices.`);
+    const sliceKeys = new Map(
+      keyEntries.map(([deviceId, keys]) => [id(deviceId, "sliceKeys key"), sealedMap(keys, `sliceKeys.${deviceId}`, LIMITS.slicesPerVault)]),
+    );
+    const records = resignedRecords(body.records);
+    const vaultId = caller.vault_id;
+
+    const out = db.transaction(() => {
+      const previous = latest(vaultId);
+      if (entryOf(previous.list, caller.id)?.role !== "owner") fail(403, "forbidden", "Only an owner can change a machine's access.");
+      const next = acceptAccessList(vaultId, previous, signed);
+      onlyMachinesChange(previous.list, next, [], "accessList");
+      const slices = slicesOf(vaultId);
+      const known = new Set(slices.map((s) => s.id));
+      for (const d of next.devices) {
+        if (d.role !== "machine") continue;
+        if ((d.grants ?? []).some((g) => !known.has(g.slice))) fail(400, "bad_request", "A grant names a slice this vault does not have.");
+        const had = readableBy(previous.list, slices, d.id);
+        const has = readableBy(next, slices, d.id);
+        if (had.some((slice) => !has.includes(slice))) {
+          fail(400, "bad_request", "A machine that loses read access to a slice needs that slice's key replaced: POST /slice-epochs.");
+        }
+        const gained = has.filter((slice) => !had.includes(slice));
+        if (!sameSet(sliceKeys.get(d.id)?.keys() ?? [], gained)) {
+          fail(409, "vault_moved", "sliceKeys must hold exactly the slices each machine newly reads. Fetch the keys and try again.");
+        }
+      }
+      for (const deviceId of sliceKeys.keys()) {
+        if (entryOf(next, deviceId)?.role !== "machine") fail(400, "bad_request", "sliceKeys names a device that is not a machine in this vault.");
+      }
+      const epochs = new Map(slices.map((s) => [s.id, s.epoch]));
+      const insertKey = db.query("INSERT INTO slice_keys (vault_id, device_id, slice_id, epoch, sealed) VALUES (?, ?, ?, ?, ?)");
+      for (const [deviceId, keys] of sliceKeys) {
+        for (const [slice, key] of keys) insertKey.run(vaultId, deviceId, slice, epochs.get(slice)!, key);
+      }
+
+      // The re-signed records, all or nothing: a record another device
+      // changed since would otherwise go back to what the owner last saw.
+      const vault = db.query<{ head: number }, [string]>("SELECT head FROM vaults WHERE id = ?").get(vaultId)!;
+      let head = vault.head;
+      const t = now();
+      const current = db.query<{ rev: number; slice_id: string | null }, [string, string]>(
+        "SELECT rev, slice_id FROM records WHERE vault_id = ? AND id = ?",
+      );
+      const update = db.query(
+        "UPDATE records SET rev = ?, blob = ?, size = ?, updated_at = ?, slice_epoch = ?, gone = ? WHERE vault_id = ? AND id = ?",
+      );
+      for (const r of records) {
+        if (epochs.get(r.slice) !== r.sliceEpoch) fail(409, "epoch_mismatch", "A slice's key was replaced. Fetch the new keys and pull again.");
+        const existing = current.get(vaultId, r.id);
+        if (!existing || existing.rev !== r.baseRev || existing.slice_id !== r.slice) {
+          fail(409, "vault_moved", "A record changed since this device read it. Pull, then try again.");
+        }
+        update.run(++head, r.blob, base64urlBytes(r.blob), t, r.sliceEpoch, r.gone ? 1 : 0, vaultId, r.id);
+      }
+      if (head !== vault.head) db.query("UPDATE vaults SET head = ? WHERE id = ?").run(head, vaultId);
+      return { version: next.version, head };
+    })();
+    return json(200, out);
+  }
+
+  /**
+   * New keys for exactly the slices some device can no longer read (machines
+   * plan decision 2): a machine removed, or a grant revoked. Every record in
+   * those slices is replaced by the caller's re-encrypted, re-signed copy.
+   * The directory key and the vault's epoch stay: a machine never held them.
+   */
+  function rotateSlices(caller: CallerRow, body: Json): Response {
+    const signed = signedAccessList(body.accessList, "accessList");
+    const baseRevision = count(body.baseRevision, "baseRevision");
+    const removeDevices = array(body.removeDevices ?? [], "removeDevices", LIMITS.devicesPerVaultV2).map((v, i) => id(v, `removeDevices[${i}]`));
+    unique(removeDevices, "removeDevices");
+    const rotated = array(body.slices, "slices", LIMITS.slicesPerVault).map((value, i) => {
+      const s = object(value, `slices[${i}]`);
+      return {
+        id: id(s.id, `slices[${i}].id`),
+        epoch: count(s.epoch, `slices[${i}].epoch`),
+        sealedName: sealed(s.sealedName, `slices[${i}].sealedName`, LIMITS.sealedBytes),
+        sealedKeys: sealedMap(s.sealedKeys, `slices[${i}].sealedKeys`, LIMITS.devicesPerVaultV2),
+      };
+    });
+    unique(
+      rotated.map((s) => s.id),
+      "slices",
+    );
+    let bytes = 0;
+    const records = array(body.records, "records", LIMITS.recordsPerVault).map((value, i) => {
+      const r = object(value, `records[${i}]`);
+      const blob = sealed(r.blob, `records[${i}].blob`, LIMITS.recordBytes);
+      bytes += base64urlBytes(blob);
+      return { id: id(r.id, `records[${i}].id`), slice: id(r.slice, `records[${i}].slice`), blob };
+    });
+    unique(
+      records.map((r) => r.id),
+      "records",
+    );
+    if (bytes > LIMITS.vaultBytes) fail(413, "vault_full", `A vault holds at most ${LIMITS.vaultBytes} bytes.`);
+    const vaultId = caller.vault_id;
+
+    const out = db.transaction(() => {
+      const vault = db.query<{ head: number }, [string]>("SELECT head FROM vaults WHERE id = ?").get(vaultId)!;
+      // The caller re-uploads every record in these slices. One based on an
+      // older head would drop whatever was pushed to them since.
+      if (baseRevision !== vault.head) {
+        fail(409, "vault_moved", `The vault is at revision ${vault.head}, not ${baseRevision}. Pull, then try again.`);
+      }
+      const previous = latest(vaultId);
+      if (entryOf(previous.list, caller.id)?.role !== "owner") fail(403, "forbidden", "Only an owner can replace the keys.");
+      for (const deviceId of removeDevices) {
+        const entry = entryOf(previous.list, deviceId) ?? fail(404, "not_found", `Device ${deviceId} is not in this vault.`);
+        if (entry.role !== "machine") {
+          fail(400, "bad_request", "Only a machine is removed here. Removing one of your devices replaces every key: POST /epochs.");
+        }
+      }
+      const next = acceptAccessList(vaultId, previous, signed);
+      onlyMachinesChange(previous.list, next, removeDevices, "accessList");
+      listMatchesDevices(next, devicesOf(vaultId).filter((d) => !removeDevices.includes(d.id)), "accessList");
+
+      const slices = slicesOf(vaultId);
+      const known = new Set(slices.map((s) => s.id));
+      for (const d of next.devices) {
+        if ((d.grants ?? []).some((g) => !known.has(g.slice))) fail(400, "bad_request", "A grant names a slice this vault does not have.");
+      }
+      const lost = slices.filter((s) => readersOf(previous.list, s.id).some((d) => !readersOf(next, s.id).includes(d)));
+      if (lost.length === 0) fail(400, "bad_request", "No device loses access to a slice. Change the list with POST /access-lists.");
+      if (!sameSet(rotated.map((s) => s.id), lost.map((s) => s.id))) {
+        fail(400, "bad_request", "slices must be exactly the slices some device can no longer read.");
+      }
+      // A slice that keeps its key gains no reader here: that needs its key sealed, with POST /access-lists.
+      for (const s of slices) {
+        if (rotated.some((r) => r.id === s.id)) continue;
+        if (readersOf(next, s.id).some((d) => !readersOf(previous.list, s.id).includes(d))) {
+          fail(400, "bad_request", "A device gains a slice whose key isn't replaced. Grant it with POST /access-lists.");
+        }
+      }
+      const epochs = new Map(slices.map((s) => [s.id, s.epoch]));
+      for (const s of rotated) {
+        if (s.epoch !== epochs.get(s.id)! + 1) fail(409, "epoch_mismatch", `Slice ${s.id} goes to key epoch ${epochs.get(s.id)! + 1}, not ${s.epoch}.`);
+        if (!sameSet(s.sealedKeys.keys(), readersOf(next, s.id))) {
+          fail(400, "bad_request", "Each slice's new key must be sealed to exactly the devices that may read it.");
+        }
+      }
+      const rotatedIds = new Set(rotated.map((s) => s.id));
+      for (const r of records) {
+        if (!rotatedIds.has(r.slice)) fail(400, "bad_request", "A record names a slice whose key isn't replaced.");
+      }
+
+      const t = now();
+      const before = vault.head;
+      let head = before;
+      const ids = [...rotatedIds];
+      const marks = ids.map(() => "?").join(", ");
+      db.query(`DELETE FROM records WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
+      db.query(`DELETE FROM slice_keys WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
+      const updateSlice = db.query("UPDATE slices SET epoch = ?, sealed_name = ? WHERE vault_id = ? AND id = ?");
+      const insertKey = db.query("INSERT INTO slice_keys (vault_id, device_id, slice_id, epoch, sealed) VALUES (?, ?, ?, ?, ?)");
+      for (const s of rotated) {
+        updateSlice.run(s.epoch, s.sealedName, vaultId, s.id);
+        for (const [deviceId, key] of s.sealedKeys) insertKey.run(vaultId, deviceId, s.id, s.epoch, key);
+      }
+      const newEpoch = new Map(rotated.map((s) => [s.id, s.epoch]));
+      const insert = db.query(
+        "INSERT INTO records (vault_id, id, rev, blob, size, updated_at, slice_id, slice_epoch, gone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+      );
+      for (const r of records) {
+        if (db.query("SELECT 1 FROM records WHERE vault_id = ? AND id = ?").get(vaultId, r.id)) {
+          fail(409, "exists", "A re-encrypted record has the ID of a record in another slice.");
+        }
+        insert.run(vaultId, r.id, ++head, r.blob, base64urlBytes(r.blob), t, r.slice, newEpoch.get(r.slice)!);
+      }
+      const totals = db
+        .query<{ n: number; bytes: number }, [string]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM records WHERE vault_id = ?")
+        .get(vaultId)!;
+      if (totals.n > LIMITS.recordsPerVault) fail(413, "vault_full", `A vault holds at most ${LIMITS.recordsPerVault} records.`);
+      if (totals.bytes > LIMITS.vaultBytes) fail(413, "vault_full", `A vault holds at most ${LIMITS.vaultBytes} bytes.`);
+      const removeDevice = db.query("DELETE FROM devices WHERE vault_id = ? AND id = ?");
+      for (const deviceId of removeDevices) removeDevice.run(vaultId, deviceId);
+      // The old record IDs are gone, which a device pulling from its cursor
+      // would never learn: every device pulls in full, as after a rotation.
+      db.query("UPDATE vaults SET head = ?, pruned_rev = ? WHERE id = ?").run(head, before, vaultId);
+      return { head, slices: rotated.map((s) => ({ id: s.id, epoch: s.epoch })) };
+    })();
+    return json(200, out);
+  }
+
+  /** A machine past its end time (spec §8.5): the server's first check. Owners and machines without one never expire. */
+  function expired(vaultId: string, deviceId: string): boolean {
+    const entry = entryOf(latest(vaultId).list, deviceId);
+    return entry?.role === "machine" && entry.expiresAt !== undefined && entry.expiresAt <= now();
+  }
+
   // ---- Rotation and upgrade ----------------------------------------------------
 
   /**
@@ -536,5 +784,21 @@ export function createFormat2(ctx: Format2Context) {
     db.query("UPDATE vaults SET format = 2 WHERE id = ?").run(vaultId);
   }
 
-  return { initVault, pull, push, keys, createSlices, accessLists, readDirectory, writeDirectory, addDevice, removeSelf, rotate, owner };
+  return {
+    initVault,
+    pull,
+    push,
+    keys,
+    createSlices,
+    accessLists,
+    readDirectory,
+    writeDirectory,
+    addDevice,
+    removeSelf,
+    rotate,
+    owner,
+    changeAccess,
+    rotateSlices,
+    expired,
+  };
 }

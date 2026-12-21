@@ -452,3 +452,207 @@ describe("rotation and upgrade", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("machines", () => {
+  type Grants = NonNullable<AccessEntry["grants"]>;
+  const machineEntry = (d: Device, grants: Grants, extra: Partial<AccessEntry> = {}): AccessEntry => ({ ...entryOf(d, "machine", grants), ...extra });
+
+  /** An owner, a machine granted `grants`, and the slices `prod`, `dev` and `other`, each holding one record. */
+  async function vaultWithMachine(grants: (slices: { prod: string; dev: string }) => Grants) {
+    const { owner, chain } = await v2Vault();
+    const prod = await createSlice(owner, [owner]);
+    const dev = await createSlice(owner, [owner]);
+    const other = await createSlice(owner, [owner]);
+    const machine = new Device(h, owner.vaultId);
+    const g = grants({ prod, dev });
+    const res = await addDevice(owner, chain, machine, [entryOf(owner), machineEntry(machine, g)], Object.fromEntries(g.map((x) => [x.slice, blob(80)])));
+    if (res.status !== 201) throw new Error(`add: ${res.status} ${await res.text()}`);
+    const pushed = await body(
+      await v2(owner, "POST", `/v1/vaults/${owner.vaultId}/records`, { epoch: 1, records: [record(prod), record(dev), record(other)] }),
+    );
+    return { owner, chain, machine, prod, dev, other, head: pushed.head as number };
+  }
+
+  const change = (owner: Device, payload: unknown) => v2(owner, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, payload);
+  const rotateSlices = (owner: Device, payload: unknown) => v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slice-epochs`, payload);
+  const keysOf = async (d: Device) => (await body(await v2(d, "GET", `/v1/vaults/${d.vaultId}/keys`))).slices.map((s: { id: string }) => s.id).sort();
+
+  test("a grant brings the next list and the key of each slice the machine now reads, and nothing else", async () => {
+    const { owner, chain, machine, prod, dev } = await vaultWithMachine(({ prod }) => [{ slice: prod, access: "read" }]);
+    const granted = [
+      { slice: prod, access: "read" as const },
+      { slice: dev, access: "write" as const },
+    ];
+    const next = () => chain.next([entryOf(owner), machineEntry(machine, granted)], owner);
+
+    // Without dev's key, or with a key it already reads, the machine couldn't read what it was granted.
+    expect((await body(await change(owner, { accessList: next(), sliceKeys: {} }))).error).toBe("vault_moved");
+    expect((await body(await change(owner, { accessList: next(), sliceKeys: { [machine.id]: { [prod]: blob(80), [dev]: blob(80) } } }))).error).toBe(
+      "vault_moved",
+    );
+    const accessList = next();
+    expect((await change(owner, { accessList, sliceKeys: { [machine.id]: { [dev]: blob(80) } } })).status).toBe(200);
+    chain.accept(accessList);
+    expect(await keysOf(machine)).toEqual([prod, dev].sort());
+    expect((await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/records`, { epoch: 1, records: [record(dev)] })).status).toBe(200);
+  });
+
+  test("only machines change: an owner's entry, a device's keys, and read access taken away are refused", async () => {
+    const { owner, chain, machine, prod, dev } = await vaultWithMachine(({ prod, dev }) => [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "read" },
+    ]);
+    const bad = async (devices: AccessEntry[]) => body(await change(owner, { accessList: chain.next(devices, owner), sliceKeys: {} }));
+    const keep = machineEntry(machine, [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "read" },
+    ]);
+
+    expect((await bad([{ ...entryOf(owner), signPub: machine.key.publicKey }, keep])).message).toContain("keys or role");
+    expect((await bad([entryOf(owner), { ...keep, role: "owner", grants: undefined }])).message).toContain("keys or role");
+    expect((await bad([entryOf(owner)])).message).toContain("keep the vault's devices");
+    expect((await bad([entryOf(owner), machineEntry(machine, [{ slice: prod, access: "read" }])])).message).toContain("POST /slice-epochs");
+    expect((await bad([entryOf(owner), machineEntry(machine, [...keep.grants!, { slice: newId(), access: "read" }])])).message).toContain(
+      "does not have",
+    );
+    // A machine may not change the list at all.
+    const own = await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, { accessList: chain.next([entryOf(owner), keep], owner), sliceKeys: {} });
+    expect(own.status).toBe(403);
+    expect(h.db.query("SELECT MAX(version) AS v FROM access_lists").get()).toEqual({ v: 2 });
+  });
+
+  test("a machine past its end time is refused, and an owner can extend it", async () => {
+    const { owner, chain, machine, prod } = await vaultWithMachine(({ prod }) => [{ slice: prod, access: "read" }]);
+    const grants = [{ slice: prod, access: "read" as const }];
+    const until = (expiresAt: number) => {
+      const accessList = chain.next([entryOf(owner), machineEntry(machine, grants, { expiresAt })], owner);
+      return { accessList, sliceKeys: {} };
+    };
+    const first = until(h.clock.t + 60_000);
+    expect((await change(owner, first)).status).toBe(200);
+    chain.accept(first.accessList);
+    expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/records?since=0`)).status).toBe(200);
+
+    h.clock.t += 120_000;
+    const refused = await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/records?since=0`);
+    expect(refused.status).toBe(403);
+    expect((await body(refused)).error).toBe("machine_expired");
+    // It was still seen, so its owner can tell it's trying.
+    expect(h.db.query("SELECT last_seen FROM devices WHERE id = ?").get(machine.id)).toEqual({ last_seen: h.clock.t });
+
+    const extended = until(h.clock.t + 60_000);
+    expect((await change(owner, extended)).status).toBe(200);
+    chain.accept(extended.accessList);
+    expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/records?since=0`)).status).toBe(200);
+  });
+
+  test("taking write away keeps the keys, and the records the machine signed are re-signed all or nothing", async () => {
+    const { owner, chain, machine, prod, dev } = await vaultWithMachine(({ prod, dev }) => [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "write" },
+    ]);
+    const written = record(dev);
+    const pushed = await body(await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/records`, { epoch: 1, records: [written] }));
+    const rev = pushed.accepted[0].rev as number;
+    const readOnly = machineEntry(machine, [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "read" },
+    ]);
+    const resigned = (baseRev: number) => [{ id: written.id, baseRev, slice: dev, sliceEpoch: 1, blob: blob() }];
+
+    const stale = await change(owner, { accessList: chain.next([entryOf(owner), readOnly], owner), sliceKeys: {}, records: resigned(rev - 1) });
+    expect((await body(stale)).error).toBe("vault_moved");
+    expect(h.db.query("SELECT MAX(version) AS v FROM access_lists").get()).toEqual({ v: 2 });
+
+    const accessList = chain.next([entryOf(owner), readOnly], owner);
+    const res = await change(owner, { accessList, sliceKeys: {}, records: resigned(rev) });
+    expect(res.status).toBe(200);
+    chain.accept(accessList);
+    expect((await body(res)).head).toBe(rev + 1);
+    expect(h.db.query("SELECT rev FROM records WHERE id = ?").get(written.id)).toEqual({ rev: rev + 1 });
+    expect(await keysOf(machine)).toEqual([prod, dev].sort());
+    expect((await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/records`, { epoch: 1, records: [record(dev)] })).status).toBe(403);
+  });
+
+  test("removing a machine replaces the keys of exactly the slices it could read", async () => {
+    const { owner, chain, machine, prod, dev, other, head } = await vaultWithMachine(({ prod, dev }) => [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "write" },
+    ]);
+    const request = (slices: string[], baseRevision = head) => {
+      const accessList = chain.next([entryOf(owner)], owner);
+      return {
+        accessList,
+        baseRevision,
+        removeDevices: [machine.id],
+        slices: slices.map((id) => ({ id, epoch: 2, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80) } })),
+        records: slices.map((slice) => ({ id: newId(), slice, blob: blob() })),
+      };
+    };
+
+    expect((await body(await rotateSlices(owner, request([prod])))).message).toContain("exactly the slices");
+    expect((await body(await rotateSlices(owner, request([prod, dev, other])))).message).toContain("exactly the slices");
+    expect((await body(await rotateSlices(owner, request([prod, dev], head - 1)))).error).toBe("vault_moved");
+
+    const ok = request([prod, dev]);
+    const res = await rotateSlices(owner, ok);
+    expect(res.status).toBe(200);
+    chain.accept(ok.accessList);
+    expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/keys`)).status).toBe(401);
+    const epochs = Object.fromEntries(h.db.query<{ id: string; epoch: number }, []>("SELECT id, epoch FROM slices").all().map((s) => [s.id, s.epoch]));
+    expect(epochs).toEqual({ [prod]: 2, [dev]: 2, [other]: 1 });
+    // Every record in those slices is the owner's new copy; the other slice's record stays.
+    const rows = h.db.query<{ id: string; slice_id: string }, []>("SELECT id, slice_id FROM records ORDER BY rev").all();
+    expect(rows.filter((r) => r.slice_id !== other).map((r) => r.id).sort()).toEqual(ok.records.map((r) => r.id).sort());
+    expect(rows.filter((r) => r.slice_id === other)).toHaveLength(1);
+    // The vault's epoch and the directory key stay; every device pulls in full.
+    expect(h.db.query("SELECT epoch, pruned_rev FROM vaults").get()).toEqual({ epoch: 1, pruned_rev: head });
+    const behind = await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/records?since=1`);
+    expect((await body(behind)).error).toBe("full_pull_required");
+  });
+
+  test("revoking one grant rotates only that slice, and an owner can't be removed this way", async () => {
+    const { owner, chain, machine, prod, dev, head } = await vaultWithMachine(({ prod, dev }) => [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "read" },
+    ]);
+    const laptop = new Device(h, owner.vaultId);
+    const slices = h.db.query<{ id: string }, []>("SELECT id FROM slices").all().map((s) => s.id);
+    const keep = machineEntry(machine, [
+      { slice: prod, access: "read" },
+      { slice: dev, access: "read" },
+    ]);
+    expect((await addDevice(owner, chain, laptop, [entryOf(owner), keep, entryOf(laptop)], Object.fromEntries(slices.map((s) => [s, blob(80)])))).status).toBe(
+      201,
+    );
+    const ownerGone = await rotateSlices(owner, {
+      accessList: chain.next([entryOf(owner), keep], owner),
+      baseRevision: head,
+      removeDevices: [laptop.id],
+      slices: [],
+      records: [],
+    });
+    expect((await body(ownerGone)).message).toContain("POST /epochs");
+
+    const accessList = chain.next([entryOf(owner), machineEntry(machine, [{ slice: prod, access: "read" }]), entryOf(laptop)], owner);
+    const res = await rotateSlices(owner, {
+      accessList,
+      baseRevision: head,
+      removeDevices: [],
+      slices: [{ id: dev, epoch: 2, sealedName: blob(40), sealedKeys: { [owner.id]: blob(80), [laptop.id]: blob(80) } }],
+      records: [{ id: newId(), slice: dev, blob: blob() }],
+    });
+    expect(res.status).toBe(200);
+    chain.accept(accessList);
+    expect(await keysOf(machine)).toEqual([prod]);
+    const pulled = await body(await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/records?since=0&full=1`));
+    expect(pulled.records.map((r: { slice: string }) => r.slice)).toEqual([prod]);
+  });
+
+  test("a machine can't list the vault's devices", async () => {
+    const { owner, machine, prod } = await vaultWithMachine(({ prod }) => [{ slice: prod, access: "read" }]);
+    expect(prod).toBeDefined();
+    expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/devices`)).status).toBe(403);
+    expect((await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/devices`)).status).toBe(200);
+  });
+});
