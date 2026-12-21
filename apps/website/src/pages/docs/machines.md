@@ -52,6 +52,8 @@ A machine granted one environment uses it everywhere. On a machine granted sever
 
 A read-only machine never pushes. `kerstel set` there refuses: `This machine can only read myapp:prod. Change values from one of your devices.`
 
+`kerstel sync off` on a machine stops it syncing. What it pulled stays, under its end time and `--no-reveal`, and it stays in the vault until one of your devices removes it.
+
 A machine keeps its vault on disk, so it suits a server or a long-lived runner. A container that starts empty each time would have to join again each time.
 
 ## Change and remove machines

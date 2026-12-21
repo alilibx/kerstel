@@ -280,18 +280,56 @@ export function isMachineVault(vault: Pick<Vault, "getMeta">): boolean {
  * access list it trusts. Read without the data key, so the daemon, `run` and
  * `resolve` can ask. Null on one of your devices, or with no list to read.
  */
-export function machineLimits(vault: Pick<Vault, "getMeta">): { expiresAt: number | null; noReveal: boolean } | null {
+export function machineLimits(vault: Pick<Vault, "getMeta">): MachineLimits | null {
   if (!isMachineVault(vault)) return null;
   try {
     const signed = JSON.parse(vault.getMeta(SYNC_META.accessList) ?? "null") as SignedAccessList | null;
     const deviceId = vault.getMeta(SYNC_META.deviceId);
-    if (!signed || !deviceId) return null;
-    const entry = entryOf(parseAccessList(signed.body), deviceId);
-    if (entry?.role !== "machine") return null;
-    return { expiresAt: entry.expiresAt ?? null, noReveal: entry.noReveal === true };
+    const entry = signed && deviceId ? entryOf(parseAccessList(signed.body), deviceId) : undefined;
+    if (entry?.role === "machine") return { expiresAt: entry.expiresAt ?? null, noReveal: entry.noReveal === true };
   } catch {
-    return null;
+    // Fall through to what `sync off` kept.
   }
+  // A machine that turned sync off keeps its limits (`keepMachineLimits`).
+  try {
+    const kept = JSON.parse(vault.getMeta(MACHINE_LIMITS_META) ?? "null") as MachineLimits | null;
+    if (kept && typeof kept === "object") return { expiresAt: typeof kept.expiresAt === "number" ? kept.expiresAt : null, noReveal: kept.noReveal === true };
+  } catch {
+    // A garbled row: the most careful reading.
+    return { expiresAt: 0, noReveal: true };
+  }
+  return null;
+}
+
+export interface MachineLimits {
+  expiresAt: number | null;
+  noReveal: boolean;
+}
+
+/**
+ * The vault_meta row a machine's end time and `--no-reveal` stay in after
+ * `sync off`, which deletes the access list: the values it pulled stay, and
+ * so do the limits on them. Not a sync setting, so `forgetSync` keeps it.
+ */
+export const MACHINE_LIMITS_META = "machine_limits";
+
+/** Before `sync off` on a machine: keeps its flag and limits once the sync settings are gone. Call after `forgetSync`, with what `machineLimits` read before it. */
+export function keepMachineLimits(vault: Pick<Vault, "setMeta">, limits: MachineLimits | null): void {
+  vault.setMeta(MACHINE_META, "1");
+  if (limits) vault.setMeta(MACHINE_LIMITS_META, JSON.stringify(limits));
+}
+
+/**
+ * A vault a machine left with `sync off`: it holds what that machine was
+ * granted, under its limits, so `sync setup` and `sync join` refuse to make
+ * it a vault of your own. Null elsewhere.
+ */
+export function leftMachineProblem(vault: Pick<Vault, "getMeta">): string | null {
+  if (!isMachineVault(vault)) return null;
+  return (
+    "This vault belonged to a machine that turned sync off. It holds what that machine was granted, so it can't become a vault of your own. " +
+    "Start one in another folder: KERSTEL_HOME=<folder> kerstel sync join …"
+  );
 }
 
 /**

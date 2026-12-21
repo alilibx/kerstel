@@ -881,5 +881,28 @@ describe("no reveal, end times on the machine, and --ssh", () => {
     const proc = Bun.spawn(["sh", "-c", MACHINE_JOIN_SCRIPT], { stdin: new Blob(["ks1-secret-value\n"]), stdout: "pipe", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } });
     expect(await proc.exited).toBe(0);
     expect(await new Response(proc.stdout).text()).toBe("args: machine join -\nstdin: ks1-secret-value\n");
+
+    // No kerstel, and no bash for install.sh: it says what's missing and installs nothing.
+    const empty = mkdtempSync(join(device().home, "empty-"));
+    const bare = Bun.spawn(["/bin/sh", "-c", MACHINE_JOIN_SCRIPT], { stdin: new Blob(["v\n"]), stdout: "pipe", stderr: "pipe", env: { PATH: empty, HOME: empty } });
+    expect(await bare.exited).toBe(3);
+    expect(await new Response(bare.stderr).text()).toContain("Installing Kerstel needs bash, which isn't here.");
+  });
+
+  test("sync off on a machine keeps --no-reveal, and the vault can't become one of your own", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["agent-box", "--grant", "app:dev", "--no-reveal"])).codes).toEqual([0, 0]);
+    const off = await sync(m, s, ["off"]);
+    expect(off.code).toBe(0);
+    expect(off.out).toContain("with its end time and --no-reveal");
+    const got = await asCli(m, () => getCommand(["app/DATABASE_URL", "--reveal"]));
+    expect(got.result).toBe(1);
+    expect(got.out).toContain("--no-reveal");
+    expect(got.out).not.toContain("canary");
+    const setup = await sync(m, s, ["setup", SERVER, "--yes"]);
+    expect(setup.code).toBe(1);
+    expect(setup.out).toContain("This vault belonged to a machine that turned sync off.");
   });
 });

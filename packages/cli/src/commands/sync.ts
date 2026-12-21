@@ -73,7 +73,7 @@ import { cliName } from "../ui/cli-name";
 import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
 import { entryOf, parseAccessList } from "../../../server/src/access-list";
-import { MACHINE_META, noRevealProblem } from "../environment";
+import { MACHINE_META, keepMachineLimits, leftMachineProblem, machineLimits, noRevealProblem } from "../environment";
 import { machineSelf, machineSummary, rotateAdvice } from "../sync/machine";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
@@ -397,6 +397,11 @@ export async function enableSync(
   try {
     if (loadSync(ctx.vault, ctx.dataKey)) {
       fail(`Sync is already on for this vault. Run ${cliName()} sync status to see where.`);
+      return 1;
+    }
+    const left = leftMachineProblem(ctx.vault);
+    if (left) {
+      fail(left);
       return 1;
     }
     const vaultId = newId();
@@ -1079,9 +1084,14 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
         fail("A machine can't delete the vault. Turn sync off without --delete-vault.");
         return 2;
       }
-      forgetSync(ctx.vault);
+      // What it pulled stays, and so do its end time and --no-reveal.
+      const limits = machineLimits(ctx.vault);
+      ctx.vault.transaction(() => {
+        forgetSync(ctx.vault);
+        keepMachineLimits(ctx.vault, limits);
+      });
       removeTimer(deps);
-      ok("Sync is off for this machine. What it pulled stays here.");
+      ok("Sync is off for this machine. What it pulled stays here, with its end time and --no-reveal.");
       info(`It stays in the vault, with its grants, until one of your own devices removes it: ${cliName()} machine remove <name>`);
       return 0;
     }
@@ -1372,6 +1382,11 @@ export async function join(
   try {
     if (loadSync(ctx.vault, ctx.dataKey)) {
       fail(`Sync is already on for this vault. To join another one, run ${cliName()} sync off first.`);
+      return 1;
+    }
+    const left = leftMachineProblem(ctx.vault);
+    if (left) {
+      fail(left);
       return 1;
     }
     // A machine's vault holds what it was granted and nothing else: anything

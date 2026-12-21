@@ -63,7 +63,7 @@ export interface DoctorFacts {
   /** On a machine: what it was granted, from the access list it trusts. Omitted elsewhere. */
   machine?: MachineAccess | null;
   /** On one of your devices: the vault's machines. Omitted, or null when the server didn't answer. */
-  machines?: { name: string; expiresAt: number | null; lastSeen: number | null; version: string | null }[] | null;
+  machines?: { name: string; expiresAt: number | null; lastSeen: number | null; version: string | null; offline?: boolean }[] | null;
 }
 
 /** "macos" -> "macOS Keychain", etc. Falls back to the raw name if new. */
@@ -489,7 +489,7 @@ function machinesChecks(facts: DoctorFacts): Check[] {
   const now = facts.now ?? Date.now();
   return (facts.machines ?? []).map((m): Check => {
     const label = printable(m.name);
-    const parts = [m.lastSeen === null ? "hasn't synced yet" : `last synced ${ago(m.lastSeen, now)}`];
+    const parts = [m.offline ? "the server didn't answer, so its name and last sync are unknown" : m.lastSeen === null ? "hasn't synced yet" : `last synced ${ago(m.lastSeen, now)}`];
     if (m.version) parts.push(`Kerstel ${printable(m.version)}`);
     if (m.expiresAt !== null && m.expiresAt <= now) {
       return {

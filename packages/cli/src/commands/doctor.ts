@@ -155,8 +155,9 @@ async function installedServerVersion(ctx: CliContext): Promise<string | null> {
 /**
  * On one of your devices with format-2 sync, the vault's machines (machines
  * spec §8.4), from the list this device holds and the server's device rows.
- * Undefined where there are none to show; null when the server didn't answer
- * in time, which the Sync row already reports.
+ * Undefined where there are none to show. When the server doesn't answer in
+ * time, each machine still shows from the list, by ID, with its end time, so
+ * one past it is still reported.
  */
 async function yourMachines(ctx: CliContext): Promise<DoctorFacts["machines"]> {
   let sync: SyncContext | null;
@@ -166,9 +167,11 @@ async function yourMachines(ctx: CliContext): Promise<DoctorFacts["machines"]> {
     return undefined;
   }
   if (!sync?.config.v2 || machineSelf(sync)) return undefined;
-  if (!trustedList(sync).list.devices.some((d) => d.role === "machine")) return undefined;
+  const listed = trustedList(sync).list.devices.filter((d) => d.role === "machine");
+  if (listed.length === 0) return undefined;
   const views = await resolveWithin(() => listMachines(sync, false).catch(() => null), null, SERVER_CHECK_MS);
-  return views?.map(({ name, expiresAt, lastSeen, version }) => ({ name, expiresAt, lastSeen, version })) ?? null;
+  if (views) return views.map(({ name, expiresAt, lastSeen, version }) => ({ name, expiresAt, lastSeen, version }));
+  return listed.map((d) => ({ name: `a machine (${d.id.slice(0, 6)})`, expiresAt: d.expiresAt ?? null, lastSeen: null, version: null, offline: true }));
 }
 
 /** Where `doctor` looks for the newest release. Injectable so tests never call GitHub. */

@@ -726,3 +726,12 @@ describe("Your machines", () => {
     expect(old!.detail).toContain("Kerstel 0.7.0, older than this Kerstel");
   });
 });
+
+test("Your machines: with the server unreachable, a machine past its end time is still a problem", () => {
+  const NOW = Date.UTC(2026, 11, 21, 12);
+  const [line] = gatherChecks(
+    allPassFacts({ now: NOW, machines: [{ name: "a machine (abc123)", expiresAt: NOW - 1, lastSeen: null, version: null, offline: true }] }),
+  ).filter((c) => c.group === "machines");
+  expect(line).toMatchObject({ status: "problem", label: "a machine (abc123)" });
+  expect(line!.detail).toContain("the server didn't answer");
+});

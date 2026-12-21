@@ -77,6 +77,7 @@ Apps here use prod.
 <p>Nothing about your project changes. The scripts <code>kerstel init</code> wired run <code>kerstel exec</code> on the machine, as on your laptop, so <code>npm start</code> gets the <code>prod</code> values. <code>kerstel run -- &lt;command&gt;</code> works for anything else.</p>
 <p>A machine granted one environment uses it everywhere. On a machine granted several, such as <code>myapp:staging</code> and <code>myapp:prod</code> on one box, pick one per checkout by running <code>kerstel env use prod</code> in the project&#39;s folder. Until you do, Kerstel there names the environments it has and refuses to guess.</p>
 <p>A read-only machine never pushes. <code>kerstel set</code> there refuses: <code>This machine can only read myapp:prod. Change values from one of your devices.</code></p>
+<p><code>kerstel sync off</code> on a machine stops it syncing. What it pulled stays, under its end time and <code>--no-reveal</code>, and it stays in the vault until one of your devices removes it.</p>
 <p>A machine keeps its vault on disk, so it suits a server or a long-lived runner. A container that starts empty each time would have to join again each time.</p>
 <h2>Change and remove machines</h2>
 <div class="table-wrap"><table>

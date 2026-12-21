@@ -212,8 +212,9 @@ export function localHost(deps: HostDeps = {}): Host {
  * What `machine add --ssh` runs on the host (machines spec §8.1), under `sh`
  * whatever the login shell is: `kerstel` from PATH or where install.sh puts
  * it, installed first when there is none, then `kerstel machine join -`,
- * which reads the value from stdin. The installer's own stdin is the
- * download, never the value.
+ * which reads the value from stdin. install.sh needs bash and curl, so both
+ * are checked first. The installer's own stdin is the download, never the
+ * value.
  */
 export const MACHINE_JOIN_SCRIPT = [
   "set -e",
@@ -221,9 +222,10 @@ export const MACHINE_JOIN_SCRIPT = [
   'if [ -z "$k" ] && [ -x "$HOME/.local/bin/kerstel" ]; then k="$HOME/.local/bin/kerstel"; fi',
   'if [ -z "$k" ]; then',
   '  echo "Installing Kerstel on $(hostname)..." >&2',
-  "  if command -v curl >/dev/null 2>&1; then curl -fsSL https://kerstel.dev/install.sh </dev/null | sh >&2",
-  "  elif command -v wget >/dev/null 2>&1; then wget -qO- https://kerstel.dev/install.sh </dev/null | sh >&2",
-  '  else echo "Neither curl nor wget is here, so Kerstel could not be installed. Install it, then run machine add again." >&2; exit 3; fi',
+  "  for tool in bash curl; do",
+  '    if ! command -v "$tool" >/dev/null 2>&1; then echo "Installing Kerstel needs $tool, which isn\'t here. Install it, then run machine add again." >&2; exit 3; fi',
+  "  done",
+  "  curl -fsSL https://kerstel.dev/install.sh </dev/null | bash >&2",
   '  k="$HOME/.local/bin/kerstel"',
   "fi",
   'exec "$k" machine join -',
