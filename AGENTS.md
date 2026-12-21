@@ -39,6 +39,17 @@ Each release also carries `kerstel-server`: four `kerstel-server-<platform>` bin
 
 Each release also carries Kerstel Terminal (`apps/terminal`), built by the `app` job with that release's `kerstel` inside: `kerstel-terminal-macos-arm64.dmg`, `kerstel-terminal-macos-x64.dmg`, `kerstel-terminal-linux-x64.deb` and `kerstel-terminal-linux-x64.AppImage`, all in `SHA256SUMS`. The website's `/terminal` page links to them through `releases/latest/download/`, so those names must not change. `apps/terminal/package.json` and `apps/terminal/src-tauri/Cargo.toml` carry the same version as every other package (`release-verify` checks both). `tauri.conf.json` has no version, so a local build takes the `Cargo.toml` one; the release build passes the tag's.
 
+The app updates itself from the same release: it reads `releases/latest/download/latest.json`, so that name must not change either. The `app` job adds the signed update bundles (`kerstel-terminal-macos-arm64.app.tar.gz` and `-x64.app.tar.gz`, each with a `.sig`, and `kerstel-terminal-linux-x64.AppImage.sig`), and the `publish` job writes `latest.json` from them with `apps/terminal/scripts/updater-manifest.ts`. All of them go in `SHA256SUMS`. The `.deb` doesn't update itself: its notice links to kerstel.dev/terminal. Updates are signed with a key of their own, separate from Apple's, whose public half is `plugins.updater.pubkey` in `tauri.conf.json`. Set these repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | What it is |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | The contents of the private key file from `bunx @tauri-apps/cli signer generate -w <file>` |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The password that key was generated with |
+
+Without `TAURI_SIGNING_PRIVATE_KEY`, the release still publishes, with a warning in the job summary, but with no update bundles and no `latest.json`, so installed apps aren't offered that release. Keep the private key and its password somewhere safe besides the secrets: an app trusts only updates signed with the key it shipped with, so a lost key means people must download the next version by hand, and a new key needs a new `pubkey` in a release they download that way.
+
+A pre-release publishes its own `latest.json`, but `releases/latest` never points at a pre-release, so installed apps don't see it. To rehearse an update, install one pre-release's AppImage or `.app`, publish the next pre-release, and start the installed app with `KERSTEL_TERMINAL_UPDATE_URL=https://github.com/alilibx/kerstel/releases/download/<next tag>/latest.json` (on macOS, run `"/Applications/Kerstel Terminal.app/Contents/MacOS/kerstel-terminal"` from a terminal so it gets the variable). Then **Check for updates…** in the palette offers the next pre-release.
+
 The macOS builds are signed and notarized when these repository secrets are set (Settings → Secrets and variables → Actions):
 
 | Secret | What it is |

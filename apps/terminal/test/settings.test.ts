@@ -17,6 +17,7 @@ describe("the sheet", () => {
     expect(step(row("appearance"), "system", -1)).toBe("system");
     expect(step(row("notifyAfter"), 60, 1)).toBe(0);
     expect(step(row("reopen"), true, 1)).toBe(false);
+    expect(step(row("checkUpdates"), true, 1)).toBe(false);
     expect(step(row("appearance"), "neon", 1)).toBe("dark");
   });
 

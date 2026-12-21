@@ -22,7 +22,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 </div>
 </div>
 </div>
-<p class="install-note">Includes the <code>kerstel</code> CLI. On first launch it offers to install <code>kerstel</code> and <code>ks</code> for every terminal. Checksums are in each release's <a href="https://github.com/alilibx/kerstel/releases/latest">SHA256SUMS</a>.</p>
+<p class="install-note">Includes the <code>kerstel</code> CLI. On first launch it offers to install <code>kerstel</code> and <code>ks</code> for every terminal. The macOS app and the AppImage update themselves; with the <code>.deb</code>, download the new one here. Checksums are in each release's <a href="https://github.com/alilibx/kerstel/releases/latest">SHA256SUMS</a>.</p>
 </section>
 
 <section class="section">
@@ -63,6 +63,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 - Settings (⌘,) for the font, text size, a light or dark look, and the rest, applied to every window at once.
 - A quick terminal: pick a shortcut such as ⌥Space, and it drops in at the top of the screen from any app, then hides when you click away.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.
+- It keeps itself up to date. When a new version is out, a quiet notice offers **Restart to update**, and nothing restarts until you click it, after asking if a program is still running. The `.deb` can't replace itself, so there the notice links back to this page for the new one. Turn the check off in Settings.
 </section>
 
 <section class="section">
