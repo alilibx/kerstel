@@ -31,7 +31,7 @@
   // ---------- settings ----------
   // Rust keeps them in settings.json and sends every window a `settings` event
   // when one changes, so all windows look and behave alike (applySettings).
-  let settings = { fontFamily: "", fontSize: KTSettings.SIZE_DEFAULT, appearance: "system", optionAsMeta: true, notifyAfter: 10, reopen: true, hints: true };
+  let settings = { fontFamily: "", fontSize: KTSettings.SIZE_DEFAULT, appearance: "system", optionAsMeta: true, notifyAfter: 10, reopen: true, hints: true, checkUpdates: true };
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   const themeName = () => KTTheme.resolve(settings.appearance, systemDark.matches);
   let shownTheme = themeName(); // what the panes show, to tell when the system switched
@@ -680,6 +680,8 @@
     quit, // macOS: Quit in the app's menu
     showFinished: () => finished?.(),
     settings: openSettings,
+    checkUpdates: checkForUpdates, // also in the app's menu on macOS
+    installUpdate: restartToUpdate,
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -818,6 +820,9 @@
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
     ["Show or hide key hints", "hints"], ["Settings…", "settings"],
+    ["Check for updates…", "checkUpdates"],
+    ["Restart to update", "installUpdate", null, false, () => update?.way === "inPlace"],
+    ["Download the new version", "installUpdate", null, false, () => update != null && update.way !== "inPlace"],
     ["Show the command that finished", "showFinished", null, false, () => finished != null],
   ];
   const COMMON = [
@@ -1068,7 +1073,8 @@
   /**
    * Resolves true when `panes` may close: at once when no program other than
    * the shell runs in them, otherwise when the user chooses to. With `panes`
-   * null, asks about every window, to quit.
+   * null, asks about every window, to quit. `quitting` is true to quit, or the
+   * words to ask with for another way of ending every shell (KTAsk.question).
    */
   async function mayClose(panes, where, quitting = false) {
     if (answer) return false; // one question at a time
@@ -1093,7 +1099,7 @@
         b.textContent = p.text; // a program's name is never read as HTML
         return b;
       }));
-      askOk.textContent = quitting ? "Quit" : "Close";
+      askOk.textContent = typeof quitting === "string" ? "Restart" : quitting ? "Quit" : "Close";
       ask.hidden = false;
       askCancel.focus(); // so Enter cancels
     });
@@ -1121,6 +1127,70 @@
     if (!(await mayClose(everyPane(), "in this window"))) e.preventDefault();
     else await saveNow(); // kept if it is the last window, so it reopens
   }).catch(() => {});
+
+  // ---------- updates ----------
+  // Rust looks for a new version (update.rs) and sends every window an `update`
+  // event: the version, or null to hide the notice. Nothing downloads or
+  // installs until you choose Restart to update, and the notice never takes the
+  // focus from the terminal. A copy that can't replace itself, such as a .deb,
+  // offers the download page instead.
+  const upCard = $("update"), upText = $("updateText"), upLater = $("updateLater"), upGo = $("updateGo");
+  let update = null, updating = false;
+
+  function showUpdate(found) {
+    if (quick || updating) return; // the quick terminal stays out of it
+    update = found ?? null;
+    upCard.hidden = !update;
+    if (!update) return;
+    const inPlace = update.way === "inPlace";
+    upText.textContent = `Kerstel Terminal ${update.version} is ${inPlace ? "ready" : "out"}`;
+    upGo.textContent = inPlace ? "Restart to update" : "Download";
+    upGo.title = inPlace ? `Restart and update from ${update.current}` : update.page;
+    upGo.disabled = upLater.disabled = false;
+  }
+  async function restartToUpdate() {
+    if (!update || updating) return;
+    if (update.way !== "inPlace") {
+      invoke("open_link", { target: update.page, cwd: null }).catch((e) => toast(`Could not open it: ${e}`, "bad"));
+      return;
+    }
+    if (!(await mayClose(null, "in Kerstel Terminal", "Restart to update"))) return;
+    updating = true;
+    upText.textContent = `Updating to ${update.version}…`;
+    upGo.disabled = upLater.disabled = true;
+    await saveNow();
+    try {
+      await invoke("update_install"); // restarts the app when it's done
+    } catch (e) {
+      updating = false;
+      showUpdate(update);
+      toast(String(e), "bad");
+    }
+  }
+  async function checkForUpdates() {
+    toast("Checking for updates…");
+    try {
+      const found = await invoke("update_check"); // also sends the `update` event
+      if (found) { $("toast").hidden = true; showUpdate(found); }
+      else toast("Kerstel Terminal is up to date.", "ok");
+    } catch (e) {
+      toast(`Couldn't check for updates: ${e}`, "bad");
+    }
+  }
+  for (const b of [upLater, upGo]) b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the terminal's focus
+  upLater.addEventListener("click", () => { invoke("update_later").catch(() => {}); active()?.focus(); });
+  upGo.addEventListener("click", () => { restartToUpdate(); });
+  {
+    const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
+    webview?.listen("update", (e) => showUpdate(e.payload)).catch(() => {});
+    webview?.listen("update-progress", (e) => {
+      if (update && !upCard.hidden) {
+        upText.textContent = `Updating to ${update.version}… ${e.payload}%`;
+        upGo.disabled = upLater.disabled = true;
+      }
+    }).catch(() => {});
+    invoke("update_get").then(showUpdate, () => {}); // found before this window opened
+  }
 
   // ---------- reopening windows and tabs ----------
   // A second after each change, this window's tabs go to Rust, which keeps them

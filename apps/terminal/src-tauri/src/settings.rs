@@ -29,6 +29,8 @@ pub struct Settings {
     pub hints: bool,
     /// The quick terminal's global shortcut, such as "Alt+Space", or empty for none.
     pub quick_shortcut: String,
+    /// Look for a new version of Kerstel Terminal at launch and every few hours (update.rs).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             reopen: true,
             hints: true,
             quick_shortcut: String::new(),
+            check_updates: true,
         }
     }
 }
@@ -120,6 +123,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// The settings in effect: the defaults until something is saved.
+    pub fn current(&self) -> Settings {
+        self.current.lock().unwrap().0.clone().unwrap_or_default()
+    }
+
     pub fn load(&self, app: &AppHandle) {
         let path = app.path().app_config_dir().ok().map(|d| d.join("settings.json"));
         let saved = path.as_deref().and_then(read);
@@ -182,6 +190,8 @@ mod tests {
         let s = Settings::default().merged(&json!({ "fontSize": 16, "appearance": "light", "reopen": false }));
         assert_eq!((s.font_size, s.appearance.as_str(), s.reopen), (16.0, "light", false));
         assert!(s.hints, "keys that weren't changed keep their value");
+        assert!(s.check_updates, "update checks are on unless turned off");
+        assert!(!s.merged(&json!({ "checkUpdates": false })).check_updates);
 
         let t = s.merged(&json!({ "fontSize": "huge", "hints": 1, "secret": "x", "notifyAfter": 30 }));
         assert_eq!(t.font_size, 16.0, "a value of the wrong kind is ignored");

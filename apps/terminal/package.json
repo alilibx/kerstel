@@ -9,7 +9,7 @@
     "sidecar": "bun run scripts/sidecar.ts",
     "prepare-app": "bun run vendor && bun run sidecar",
     "dev": "cd src-tauri && cargo tauri dev",
-    "build": "cd src-tauri && cargo tauri build"
+    "build": "cd src-tauri && cargo tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.10.0",

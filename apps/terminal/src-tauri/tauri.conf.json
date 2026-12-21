@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",
@@ -52,5 +53,13 @@
     "shortDescription": "A calm terminal with Kerstel built in",
     "longDescription": "Kerstel Terminal runs your own shell with a folder and branch bar, a quiet divider and exit status for each command, key hints, a command palette, and a panel for Kerstel secrets and sync.",
     "copyright": "MIT License"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlEOUJBNUI0OTU5NjBDRDMKUldUVERKYVZ0S1diblQrRVRVaWtoeTF3WE90eWtvL1ErT1U4NTcyelY0eHVXWHBuajhSTFBxczcK",
+      "endpoints": [
+        "https://github.com/alilibx/kerstel/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

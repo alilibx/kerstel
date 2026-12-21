@@ -8,6 +8,7 @@ mod pty;
 mod quick;
 mod session;
 mod settings;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -124,6 +125,7 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Menu::with_items(app, &[
         &Submenu::with_items(app, &name, true, &[
             &PredefinedMenuItem::about(app, None, None)?,
+            &MenuItem::with_id(app, "checkUpdates", "Check for Updates…", true, None::<&str>)?,
             &sep()?,
             &item("settings", "Settings…", "CmdOrCtrl+,")?,
             &sep()?,
@@ -207,6 +209,7 @@ fn main() {
     };
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -221,9 +224,11 @@ fn main() {
         .manage(pty::Sessions::default())
         .manage(session::Session::default())
         .manage(settings::Store::default())
+        .manage(update::Updates::default())
         .setup(|app| {
             app.state::<session::Session>().load(app.handle());
             app.state::<settings::Store>().load(app.handle());
+            update::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -266,6 +271,10 @@ fn main() {
             session::session_flushed,
             settings::settings_get,
             settings::settings_set,
+            update::update_check,
+            update::update_get,
+            update::update_later,
+            update::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start")
