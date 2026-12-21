@@ -131,16 +131,27 @@ export function syncNoticePath(home: string = kerstelHome()): string {
   return join(home, "sync-notice");
 }
 
-/** Leaves a line for the next command to print. Never throws. */
+/**
+ * Leaves a line for the next command to print, after any already left and not
+ * yet printed, unless it is one of them. Never throws.
+ */
 export function leaveSyncNotice(line: string, home: string = kerstelHome()): void {
+  const file = syncNoticePath(home);
   try {
-    writeFileSync(syncNoticePath(home), `${line}\n`, { mode: 0o600 });
+    let left: string[] = [];
+    try {
+      left = readFileSync(file, "utf8").split("\n").filter((l) => l !== "");
+    } catch {
+      // None left yet.
+    }
+    if (left.includes(line)) return;
+    writeFileSync(file, `${[...left, line].join("\n")}\n`, { mode: 0o600 });
   } catch {
     // A notice is a courtesy: losing one changes nothing.
   }
 }
 
-/** The line a background sync left, read once and deleted. Null when there is none. Never throws. */
+/** The lines background syncs left, read once and deleted. Null when there is none. Never throws. */
 export function takeSyncNotice(home: string = kerstelHome()): string | null {
   const file = syncNoticePath(home);
   try {

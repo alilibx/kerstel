@@ -754,7 +754,19 @@ async function backgroundSync(ctx: CliContext, deps: SyncDeps, started: number):
     const lastTry = Number(ctx.vault.getMeta(SYNC_META.lastTry) ?? "0");
     const pending = ctx.vault.sync.rows().some((row) => row.dirty && row.conflict === null);
     if (lastTry >= started && !pending) return 0;
-    await syncOnce(sync);
+    const report = await syncOnce(sync);
+    // Nobody reads a background sync's output: a machine it removed, with the
+    // keys to rotate, waits for the next command, and a removal that failed
+    // shows in `sync status` and `doctor`.
+    const home = dirname(ctx.vault.file);
+    for (const m of report.expired) {
+      const advice = rotateAdvice(m.name, m.keys);
+      leaveSyncNotice(`kerstel: removed ${m.name}: its access ended, and the keys it could read were replaced.${advice ? ` ${advice}` : ""}`, home);
+    }
+    if (report.expiredProblem) {
+      recordResult(ctx.vault, `A machine's access ended, but removing it failed: ${report.expiredProblem}`);
+      return 1;
+    }
     recordResult(ctx.vault, null, sync.client.address());
     return 0;
   } catch (error) {

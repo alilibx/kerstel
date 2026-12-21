@@ -116,7 +116,7 @@ A machine is a server, a CI runner, or an agent's sandbox that gets only the pro
 | `kerstel machine extend <name> --expires <when>` | Move a machine's end time, to `8h`, `7d`, a date such as `2027-01-31`, or `never` to take it away. No key changes. |
 | `kerstel machine remove <name>` | Remove a machine: it is out of the vault, the server refuses it, and the keys of everything it could read are replaced, as with `revoke`. It names the keys it could read, to rotate at the provider. A machine still waiting to join is forgotten, and its line stops working. |
 
-A machine shows in `sync devices` too, and `doctor` on a machine has an **Access** row: what it was granted, a warning in the day before its end time, and a problem once it has passed. At a machine's end time the server refuses it, and the first of your devices to sync after it, background syncs included, removes it as `machine remove` does and names the keys to rotate. `sync off` on a machine stops it syncing and keeps what it pulled; it stays in the vault until one of your devices removes it with `kerstel machine remove <name>`.
+A machine shows in `sync devices` too, and `doctor` on a machine has an **Access** row: what it was granted, a warning in the day before its end time, and a problem once it has passed. At a machine's end time the server refuses it, and the first of your devices to sync after it, background syncs included, removes it as `machine remove` does and names the keys to rotate. After a background sync, the next command you run prints them. `sync off` on a machine stops it syncing and keeps what it pulled; it stays in the vault until one of your devices removes it with `kerstel machine remove <name>`.
 
 ## Daemon and diagnostics
 

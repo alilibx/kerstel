@@ -161,7 +161,7 @@ The payload gains `env`, and keeps `device` as the author: the device that set t
 A device accepts a record only when:
 
 1. it decrypts under the slice key, with the record's slice, epoch and ID as associated data;
-2. the signer is in the current access list with write access to that slice, which every owner has;
+2. the signer is in the current access list with write access to that slice, which every owner has. A machine's end time is not checked here: the server refuses an expired machine's pushes, so what it signed went up while it could write, and its removal (§8.5) signs those records again;
 3. the signature checks out against the signer's listed key;
 4. for a shared value (slice `scope:*`), the signer is an owner. Machines never write shared values, because a shared value reaches every environment (*my call*).
 

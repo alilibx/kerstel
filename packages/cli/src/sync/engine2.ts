@@ -335,7 +335,10 @@ function readRecord(ctx: SyncContext, record: RecordOut, refused: string[], note
     notes.unknown.push(record);
     return null;
   }
-  const mayWrite = listed ? canWrite(list, listed.id, slice.id, p.env === "", Date.now()) : signPub !== undefined;
+  // An end time is not checked here: the server refuses an expired machine's
+  // pushes, so what it signed went up while it could write. Its records stay
+  // accepted until its removal signs them again (spec §7.2, §8.5).
+  const mayWrite = listed ? canWrite(list, listed.id, slice.id, p.env === "", Number.NEGATIVE_INFINITY) : signPub !== undefined;
   if (!signPub || !mayWrite || !signatureHolds(opened, context, signPub)) {
     refused.push(`${label}, not signed by a device that may write it`);
     return null;
@@ -1052,13 +1055,21 @@ async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: Sy
 
 // ---- Machines: changing access ---------------------------------------------------------
 
-/** A change to machines' access: the next list's devices, made from the current list, and the machines to remove. */
+/**
+ * A change to machines' access: the next list's devices, and the machines to
+ * remove, each made from the current list. Both are asked again on every
+ * attempt, so a change another owner made meanwhile is seen.
+ */
 export interface MachineChange {
   devices: (current: AccessList) => AccessEntry[];
-  remove: string[];
+  remove: (current: AccessList) => string[];
 }
 
 export interface MachineChangeResult {
+  /** The list the change was made from: what each machine could read before it. */
+  before: AccessList;
+  /** The machines removed. */
+  removed: string[];
   /** The slices whose keys were replaced, by name. */
   rotated: string[];
   /** Records a machine signed that this device signed again, because that machine may no longer write them. */
@@ -1090,10 +1101,13 @@ async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, repor
   const v2 = state(ctx);
   const { vaultId, deviceId } = ctx.config;
   const current = trustedList(ctx);
-  for (const id of change.remove) {
+  const remove = change.remove(current.list);
+  for (const id of remove) {
     if (entryOf(current.list, id)?.role !== "machine") throw new Error("That machine is no longer in this vault.");
   }
-  const devices = change.devices(current.list).filter((d) => !change.remove.includes(d.id));
+  const devices = change.devices(current.list).filter((d) => !remove.includes(d.id));
+  const unchanged: MachineChangeResult = { before: current.list, removed: [], rotated: [], resigned: 0 };
+  if (remove.length === 0 && JSON.stringify(devices) === JSON.stringify(current.list.devices)) return unchanged;
   for (const d of devices) {
     const before = entryOf(current.list, d.id);
     if (!before || before.role !== d.role || (d.role === "owner" && JSON.stringify(before) !== JSON.stringify(d))) {
@@ -1106,7 +1120,7 @@ async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, repor
   const signer = signerOf(ctx);
   const lost = v2.slices.filter((s) => readersOf(current.list, s.id).some((d) => !readersOf(next, s.id).includes(d)));
 
-  if (lost.length === 0 && change.remove.length === 0) {
+  if (lost.length === 0 && remove.length === 0) {
     // Only the list changes. A machine that now reads a slice gets its key.
     const sliceKeys: Record<string, Record<string, string>> = {};
     for (const d of devices) {
@@ -1143,7 +1157,7 @@ async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, repor
     persist(ctx);
     // The records signed again have new revisions: take them as this device's own.
     if (records.length > 0) await pull2(ctx, report);
-    return { rotated: [], resigned: records.length };
+    return { ...unchanged, resigned: records.length };
   }
 
   // Some device loses a slice: new keys for exactly those slices.
@@ -1179,7 +1193,7 @@ async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, repor
   const result = await ctx.client.rotateSlices({
     accessList: signed,
     baseRevision: ctx.config.head,
-    removeDevices: change.remove,
+    removeDevices: remove,
     slices: fresh.map((s) => ({
       id: s.id,
       epoch: s.epoch,
@@ -1199,12 +1213,12 @@ async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, repor
     v2.slices = v2.slices.map((s) => fresh.find((f) => f.id === s.id) ?? s);
     v2.accessList = signed;
     rememberVersion(v2, current.list, deviceId, next);
-    for (const id of change.remove) delete v2.signers[id];
+    for (const id of remove) delete v2.signers[id];
     ctx.config.head = result.head;
     writeSync(ctx.vault, ctx.dataKey, ctx.config);
     saveHead(ctx.vault, result.head);
   });
-  return { rotated: lost.map((s) => s.name).sort(), resigned: 0 };
+  return { before: current.list, removed: remove, rotated: lost.map((s) => s.name).sort(), resigned: 0 };
 }
 
 /**

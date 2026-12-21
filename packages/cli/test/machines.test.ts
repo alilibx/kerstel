@@ -1,19 +1,21 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../../server/src/app";
 import { openDatabase } from "../../server/src/db";
 import { envCommand } from "../src/commands/env";
 import { machineCommand } from "../src/commands/machine";
-import { clientFor, syncCommand } from "../src/commands/sync";
+import { clientFor, contextFor, syncCommand } from "../src/commands/sync";
 import type { CliContext } from "../src/context";
 import { chooseEnvironment, environmentFor } from "../src/environment";
 import { newPairingSecret, pairingIdOf } from "../src/sync/crypto";
 import { sealRecord } from "../src/sync/format2";
 import type { Fetch } from "../src/sync/http";
 import { encodeJoinValue, parseJoinValue } from "../src/sync/join-value";
-import { machineAccess, machineRefusal, parseExpiry, parseGrants, pendingJoins, savePendingJoins } from "../src/sync/machine";
-import { loadSync, setFullPull } from "../src/sync/state";
+import { takeSyncNotice } from "../src/sync/background";
+import { emptyReport } from "../src/sync/engine";
+import { machineAccess, machineRefusal, parseExpiry, parseGrants, pendingJoins, removeExpiredMachines, savePendingJoins } from "../src/sync/machine";
+import { SYNC_META, loadSync, setFullPull } from "../src/sync/state";
 import type { SyncTimer } from "../src/sync/timer";
 import { generateDataKey } from "../src/vault/crypto";
 import { openVault, type Vault } from "../src/vault/store";
@@ -584,5 +586,121 @@ describe("changing and removing machines", () => {
     expect(synced.out).toContain("temp could read 2 keys");
     expect(entryOn(m, s)).toBeUndefined();
     expect((await sync(a, s)).out).not.toContain("Removed temp");
+  });
+});
+
+describe("changing machines: review fixes", () => {
+  const machineCmd = async (d: Device, s: Server, args: string[], extra: Record<string, unknown> = {}) => {
+    const log = captureLog();
+    try {
+      return { code: await machineCommand(args, deps(s, d, extra)), out: log.text() };
+    } finally {
+      log.restore();
+    }
+  };
+  const listed = (d: Device, s: Server) => {
+    const id = d.with((v) => loadSync(v, d.key)!.deviceId);
+    const row = s.db.query("SELECT body FROM access_lists ORDER BY version DESC LIMIT 1").get() as { body: string };
+    return (JSON.parse(row.body) as { devices: { id: string }[] }).devices.some((x) => x.id === id);
+  };
+
+  test("a machine that wrote values is removed at its end time, and what it wrote stays with your devices", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["ci", "--grant", "app:prod", "--write", "--expires", "30m"])).codes).toEqual([0, 0]);
+    m.with((v) => v.setSecret(DB, "postgres://set-by-ci", "prod"));
+    expect((await sync(m, s)).code).toBe(0);
+    s.clock.t += 31 * 60_000;
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      const synced = await sync(a, s);
+      expect(synced.code).toBe(0);
+      expect(synced.out).toContain("Removed ci: its access ended");
+      expect(synced.out).not.toContain("removing it failed");
+      expect(synced.out).not.toContain("not signed");
+      expect(listed(m, s)).toBe(false);
+      // Signed again on removal: a full pull takes it.
+      a.with((v) => setFullPull(v, true));
+      const full = await sync(a, s);
+      expect(full.out).not.toContain("not signed");
+      expect(a.with((v) => v.getSecret(DB, "prod"))).toBe("postgres://set-by-ci");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a machine another owner extended meanwhile is not removed", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["temp", "--grant", "app:prod", "--expires", "30m"])).codes).toEqual([0, 0]);
+    expect((await sync(a, s)).code).toBe(0);
+    // This device's state from before the extension, as another owner's change would leave it.
+    const keys = Object.values(SYNC_META);
+    const stale = a.with((v) => keys.map((k) => [k, v.getMeta(k)] as const));
+    expect((await machineCmd(a, s, ["extend", "temp", "--expires", "7d"])).code).toBe(0);
+    a.with((v) => {
+      for (const [k, value] of stale) value === null ? v.deleteMeta(k) : v.setMeta(k, value);
+    });
+    s.clock.t += 31 * 60_000;
+    const ctx = await a.context();
+    try {
+      const sync = contextFor(ctx, deps(s, a))!;
+      expect(await removeExpiredMachines(sync, emptyReport())).toEqual([]);
+    } finally {
+      ctx.vault.close();
+    }
+    expect(listed(m, s)).toBe(true);
+    expect((await sync(m, s)).code).toBe(0);
+  });
+
+  test("the keys to rotate include values set since this device last synced", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["ci", "--grant", "app:prod", "--write"])).codes).toEqual([0, 0]);
+    m.with((v) => v.setSecret({ scope: "app", key: "NEW_TOKEN" }, "token-canary", "prod"));
+    expect((await sync(m, s)).code).toBe(0);
+    const removed = await machineCmd(a, s, ["remove", "ci"]);
+    expect(removed.code).toBe(0);
+    expect(removed.out).toContain("ci could read 3 keys, and may have kept them. Rotate any it should no longer hold at the provider: DATABASE_URL, NEW_TOKEN, PORT");
+    expect(removed.out).not.toContain("canary");
+  });
+
+  test("a background sync that removes a machine leaves the keys to rotate for the next command", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["temp", "--grant", "app:prod", "--expires", "30m"])).codes).toEqual([0, 0]);
+    s.clock.t += 31 * 60_000;
+    await Bun.sleep(2);
+    expect((await sync(a, s, ["--background"])).code).toBe(0);
+    expect(listed(m, s)).toBe(false);
+    const notice = takeSyncNotice(a.home);
+    expect(notice).toContain("removed temp: its access ended");
+    expect(notice).toContain("temp could read 2 keys");
+    expect(notice).not.toContain("canary");
+    expect(takeSyncNotice(a.home)).toBeNull();
+  });
+
+  test("forgetting a waiting machine keeps it when its line could not be closed", async () => {
+    const s = server();
+    const a = await owner(s);
+    const secret = newPairingSecret();
+    const pairingId = pairingIdOf(secret);
+    await clientFor(a.with((v) => loadSync(v, a.key)!), { fetch: s.fetch, now: tick(s) }).openPairing(pairingId);
+    a.with((v) =>
+      savePendingJoins(v, a.key, [{ pairingId, secret: secret.toString("base64url"), name: "late-box", grants: [{ scope: "app", environment: "dev", access: "read" }], until: Date.now() + 600_000 }]),
+    );
+    const offline = (async (request: Request) => {
+      if (request.method === "DELETE") throw new TypeError("fetch failed");
+      return s.fetch(request);
+    }) as Fetch;
+    const removed = await machineCmd(a, s, ["remove", "late-box"], { fetch: offline });
+    expect(removed.code).toBe(1);
+    expect(removed.out).not.toContain("Forgot late-box");
+    expect(a.with((v) => pendingJoins(v, a.key)).map((p) => p.name)).toEqual(["late-box"]);
+    expect((await machineCmd(a, s, ["remove", "late-box"])).out).toContain("Forgot late-box");
   });
 });

@@ -404,16 +404,20 @@ export function sliceNamesOf(ctx: SyncContext, entry: AccessEntry | undefined): 
  */
 export async function removeExpiredMachines(ctx: SyncContext, report: SyncReport): Promise<{ name: string; keys: string[] }[]> {
   const now = (ctx.now ?? Date.now)();
-  const expired = trustedList(ctx).list.devices.filter((d) => d.role === "machine" && d.expiresAt !== undefined && d.expiresAt <= now);
-  if (expired.length === 0) return [];
+  // Chosen again from the list each attempt starts from, so one another
+  // owner extended meanwhile stays.
+  const expired = (list: AccessList) => list.devices.filter((d) => d.role === "machine" && d.expiresAt !== undefined && d.expiresAt <= now).map((d) => d.id);
+  if (expired(trustedList(ctx).list).length === 0) return [];
+  // Names first: the server forgets a device it removes.
   const { devices } = await ctx.client.devices();
-  const named = expired.map((entry) => {
-    const d = devices.find((x) => x.id === entry.id);
+  const result = await changeMachines(ctx, { devices: (list) => list.devices, remove: expired }, report);
+  // The keys come from this device's values after the change, which pulled first.
+  return result.removed.map((id) => {
+    const d = devices.find((x) => x.id === id);
     const name = d ? verifiedName(ctx.config.syncKey, ctx.config.vaultId, d)?.name : undefined;
-    return { id: entry.id, name: name ?? `a machine (${entry.id.slice(0, 6)})`, keys: keysInSlices(ctx.vault, sliceNamesOf(ctx, entry)) };
+    const entry = result.before.devices.find((x) => x.id === id);
+    return { name: name ?? `a machine (${id.slice(0, 6)})`, keys: keysInSlices(ctx.vault, sliceNamesOf(ctx, entry)) };
   });
-  await changeMachines(ctx, { devices: (list) => list.devices, remove: expired.map((d) => d.id) }, report);
-  return named.map(({ name, keys }) => ({ name, keys }));
 }
 
 /** `prod-1 could read 12 keys. Rotate any it should no longer hold at the provider: …` (spec §8.5). */

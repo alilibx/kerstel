@@ -551,18 +551,19 @@ async function regrant(sub: "grant" | "revoke", args: string[], deps: SyncDeps, 
       info(sub === "grant" ? `${m.name} already has that.` : `${m.name} has none of that to take away.`);
       return 0;
     }
-    const lostNames = sliceNamesOf(sync, before).filter((n) => {
-      const id = idOf(n);
-      return !nextGrants(before)!.some((g) => g.slice === id);
-    });
-    const keys = keysInSlices(sync.vault, lostNames);
     const report = emptyReport();
     const result = await changeMachines(
       sync,
-      { devices: (list) => list.devices.map((d) => (d.id === m.id ? { ...d, grants: nextGrants(d) } : d)), remove: [] },
+      { devices: (list) => list.devices.map((d) => (d.id === m.id ? { ...d, grants: nextGrants(d) } : d)), remove: () => [] },
       report,
     );
-    const after = ownGrants(sync.config, entryFor(sync, m.id));
+    // The slices it no longer reads, and their keys, from after the change, which pulled first.
+    const now = entryFor(sync, m.id);
+    const lostNames = sliceNamesOf(sync, result.before.devices.find((d) => d.id === m.id)).filter(
+      (n) => !(now.grants ?? []).some((g) => g.slice === idOf(n)),
+    );
+    const keys = keysInSlices(sync.vault, lostNames);
+    const after = ownGrants(sync.config, now);
     ok(`${m.name} now has ${after.length === 0 ? "no grants" : after.map(grantLabel).join(", ")}.`);
     if (result.rotated.length > 0) info(`Replaced the keys of ${result.rotated.join(", ")}, so ${m.name} can't read what's set there from now on.`);
     if (result.resigned > 0) info(`Signed ${plural(result.resigned, "value")} ${m.name} wrote again, so your devices keep accepting ${result.resigned === 1 ? "it" : "them"}.`);
@@ -611,7 +612,7 @@ async function extend(args: string[], deps: SyncDeps, open: () => Promise<CliCon
             void _old;
             return expiresAt === null ? rest : { ...rest, expiresAt };
           }),
-        remove: [],
+        remove: () => [],
       },
       emptyReport(),
     );
@@ -635,15 +636,18 @@ async function remove(args: string[], deps: SyncDeps, open: () => Promise<CliCon
     const waiting = pendingJoins(sync.vault, sync.dataKey);
     const pending = waiting.find((p) => p.name.toLowerCase() === name.toLowerCase());
     if (pending) {
-      await sync.client.closePairing(pending.pairingId).catch(() => undefined);
+      // Closing an already closed slot succeeds, so a failure here is the
+      // network's: the join is kept, to try again.
+      await sync.client.closePairing(pending.pairingId);
       savePendingJoins(sync.vault, sync.dataKey, waiting.filter((p) => p !== pending));
       ok(`Forgot ${pending.name}, which hadn't joined: its line no longer works.`);
       return 0;
     }
     const m = await machineNamed(sync, name);
     if (!m) return 1;
-    const keys = keysInSlices(sync.vault, sliceNamesOf(sync, entryFor(sync, m.id)));
-    const result = await changeMachines(sync, { devices: (list) => list.devices, remove: [m.id] }, emptyReport());
+    const result = await changeMachines(sync, { devices: (list) => list.devices, remove: () => [m.id] }, emptyReport());
+    // From this device's values after the change, which pulled first.
+    const keys = keysInSlices(sync.vault, sliceNamesOf(sync, result.before.devices.find((d) => d.id === m.id)));
     ok(`Removed ${m.name}.${result.rotated.length > 0 ? ` The keys of ${result.rotated.join(", ")} were replaced, so it can't read what's set from now on.` : ""}`);
     const advice = rotateAdvice(m.name, keys);
     if (advice) info(advice);
