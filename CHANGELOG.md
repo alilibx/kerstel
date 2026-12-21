@@ -2,7 +2,9 @@
 
 All notable changes to Kerstel are listed here. Versions follow [Semantic Versioning](https://semver.org). Kerstel is pre-1.0: minor releases may change behaviour.
 
-## 0.6.1 (unreleased)
+## 0.7.1 (unreleased)
+
+## 0.7.0 (2026-12-21)
 
 ### Added
 
