@@ -130,6 +130,10 @@ On quit, and a few seconds after each change, the app writes `session.json` in i
 
 Dropping files on a pane types their paths, quoted for the shell and separated by spaces, at that pane's prompt. Nothing runs until you press Enter.
 
+- **Where.** While files are dragged over the window, the pane under them is outlined. Dropping them there focuses that pane and types the paths. A drop outside every pane, such as on the top bar, goes to the pane with the focus. A tab dragged along the bar carries no files, so it never outlines a pane.
+- **Quoting.** A path made only of letters, digits and `@%+=:,./-_` goes in as it is; any other goes in single quotes, with each `'` written as `'\''`. That reads as one word in bash, zsh and sh, and in fish unless the name holds a backslash, which fish reads as an escape even in single quotes. A space follows the last path, so you can keep typing.
+- **Safety.** The paths go in as a paste, so a shell with bracketed paste sees them as typed text. A name holding a control character (an escape, a newline) is left out, and a message says how many were, because it could act on the terminal or end the line.
+
 ## 9. Settings and the quick terminal
 
 ### 9.1 Settings

@@ -1066,6 +1066,46 @@
     })), at);
   }
 
+  // ---------- dropping files ----------
+  // Files dropped on a pane type their paths at its prompt, quoted for the
+  // shell; nothing runs until Enter. A tab dragged along the bar carries no
+  // paths, so it never lights a pane.
+  let dropOn = null; // the pane lit while files are dragged over it
+  function paneAt(position) {
+    // By each pane's own box, not what is drawn on top: the palette's backdrop
+    // covers every pane while it is open.
+    const ratio = window.devicePixelRatio || 1;
+    const x = position.x / ratio, y = position.y / ratio;
+    return tabs.active?.layout.panes().find((p) => {
+      if (!p.visible) return false;
+      const r = p.el.getBoundingClientRect();
+      return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    }) ?? null;
+  }
+  function lightDrop(pane) {
+    if (dropOn === pane) return;
+    dropOn?.el.classList.remove("dropping");
+    dropOn = pane;
+    pane?.el.classList.add("dropping");
+  }
+  let dragging = false; // files, not a tab, are being dragged
+  window.__TAURI__.webview?.getCurrentWebview().onDragDropEvent(({ payload: e }) => {
+    if (e.type === "enter") dragging = e.paths.length > 0;
+    if (!dragging) return;
+    if (e.type === "enter" || e.type === "over") { lightDrop(paneAt(e.position) ?? active()); return; }
+    lightDrop(null);
+    dragging = false;
+    if (e.type !== "drop" || answer) return;
+    const pane = paneAt(e.position) ?? active();
+    if (!pane) return;
+    const { text, skipped } = KTDrop.typed(e.paths);
+    if (!pal.hidden) closePalette(); // or its next Enter would go to the shell
+    if (pane !== active()) goToPane(pane);
+    if (text) pane.paste(text);
+    pane.focus();
+    if (skipped) toast(skipped === 1 ? "Left out a file whose name has control characters." : `Left out ${skipped} files whose names have control characters.`);
+  }).catch(() => {});
+
   {
     const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
     webview?.listen("show-pane", (e) => showPane(Number(e.payload))).catch(() => {});
