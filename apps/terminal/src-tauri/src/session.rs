@@ -98,6 +98,9 @@ impl Session {
     fn put(&self, window: &WebviewWindow, tabs: Option<Value>) {
         // Asked before taking the lock: off the main thread, asking a window waits
         // for the main thread, which may be waiting for the lock in `moved`.
+        if window.label() == crate::quick::LABEL {
+            return; // never reopened: the shortcut brings it back
+        }
         let at = Place::of(window);
         let mut open = self.open.lock().unwrap();
         let next = &self.next;
@@ -144,7 +147,11 @@ impl Session {
     /// A window closed. While others stay open it is forgotten; the last one,
     /// and every window while quitting, is kept to reopen next time.
     pub fn closed(&self, app: &AppHandle, label: &str) {
-        let others = app.webview_windows().keys().any(|l| l != label);
+        if label == crate::quick::LABEL {
+            return;
+        }
+        // The quick terminal, even hidden, isn't a window you left open.
+        let others = app.webview_windows().keys().any(|l| l != label && l != crate::quick::LABEL);
         if others && !self.quitting.load(Ordering::SeqCst) {
             self.open.lock().unwrap().remove(label);
         }

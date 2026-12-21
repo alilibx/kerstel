@@ -186,6 +186,9 @@ kbd {
 .setseg button:hover { background: var(--hover); color: var(--text); }
 .setseg button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
 .setsize { min-width: 36px; text-align: center; font: 12px var(--mono); color: var(--text); }
+.setseg button:disabled { opacity: .5; cursor: default; }
+.setkeys button { min-width: 64px; text-align: center; font-family: var(--mono); }
+.setkeys.recording button { background: var(--accent-soft); color: var(--accent); }
 .setfont input { all: unset; box-sizing: border-box; width: 180px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; font: 12px var(--mono); color: var(--text); }
 .setfont input::placeholder { color: var(--faint); }
 .setfont input:focus { border-color: var(--accent-line); }
@@ -209,6 +212,9 @@ kbd {
 /* Tabs: from two tabs on, the top bar holds them instead of the folder and branch. */
 .top.multi { justify-content: flex-start; padding-left: 10px; }
 .mac .top.multi { padding-left: 84px; }
+/* The quick terminal has no title bar or traffic lights, and hangs from the top of the screen. */
+.mac.quick .top, .mac.quick .top.multi { padding-left: 14px; }
+body.quick { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; }
 .where[hidden], .tabs[hidden] { display: none; }
 .tabs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }

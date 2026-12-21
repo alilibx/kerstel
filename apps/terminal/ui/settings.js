@@ -23,6 +23,8 @@
       options: [[10, "10s"], [30, "30s"], [60, "1 min"], [0, "Off"]] },
     { key: "reopen", label: "Reopen windows and tabs", kind: "choice", options: [[true, "On"], [false, "Off"]] },
     { key: "hints", label: "Key hints", kind: "choice", options: [[true, "Shown"], [false, "Hidden"]] },
+    { key: "quickShortcut", label: "Quick terminal", kind: "shortcut",
+      note: "A shortcut that works in any app shows and hides a terminal at the top of the screen. Press Enter, then the keys; Delete turns it off." },
   ];
 
   /** The rows to show on this computer. */

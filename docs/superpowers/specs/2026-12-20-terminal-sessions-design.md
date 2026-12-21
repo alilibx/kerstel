@@ -148,7 +148,7 @@ Dropping files on a pane types their paths, quoted for the shell and separated b
 | Option key as Meta (macOS) | On. Turn it off to type characters such as `@` and `#` on non-US layouts |
 | Notify when a command takes longer than | 10s, 30s, 1 min, or Off |
 | Reopen windows and tabs | On |
-| Quick terminal shortcut | Off (§9.2), added with the quick terminal |
+| Quick terminal shortcut | Off (§9.2) |
 | Key hints | Shown, also toggled with ⌘/ |
 
 The light theme is a new palette that keeps the same calm look: a warm off-white background, a green cursor and the same accents, darkened to reach WCAG AA contrast.
@@ -162,6 +162,12 @@ The light theme is a new palette that keeps the same calm look: a warm off-white
 ### 9.2 Quick terminal
 
 An opt-in global shortcut (none by default; you record one in Settings, such as ⌥Space) shows and hides a dedicated quick-terminal window. The window drops in at the top of the current screen, hides when it loses focus, and keeps its tabs while it's hidden. It uses `tauri-plugin-global-shortcut`. Where global shortcuts can't work, such as on many Wayland sessions, Settings says so and the option is disabled.
+
+- **Recording.** In Settings, the **Quick terminal** row shows the shortcut (Off by default). Enter or a click starts recording: the next key with Ctrl, Alt or ⌘ (or a function key alone) becomes the shortcut; Esc stops, and Delete or Backspace turns it off. Shift alone isn't enough, since it would take a capital letter from every app. Rust keeps it as the plugin writes it (`Alt+Space`, `Control+Shift+KeyT`) and registers it before saving, so a shortcut another app holds is refused with a message and the old one stays.
+- **The window.** It has no title bar, stays above other windows and out of the taskbar, and is on every desktop. Each time it shows, it goes across the top of the screen under the pointer, below the menu bar or panel: up to 1100 points wide and 45% of the screen high, centred. It opens the first time the shortcut is pressed, in the home folder, and closing its last tab closes it; the next press opens a fresh one.
+- **Showing and hiding.** The shortcut shows it and takes the focus, or hides it when it shows. It hides when it loses the focus. On X11, holding the shortcut's keys takes the focus away for a moment, so a press that comes within 400 ms of hiding for that reason leaves it hidden.
+- **Not a saved window.** It is never saved for reopening, and it doesn't count as a window left open: closing the last other window still keeps that window's tabs for next time. While it exists, even hidden, the app keeps running, so the shortcut still works.
+- **Wayland.** On Linux with `WAYLAND_DISPLAY` set or `XDG_SESSION_TYPE=wayland`, the row is disabled and says why, and Rust refuses the setting.
 
 ## 10. Reliability fixes first
 

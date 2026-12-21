@@ -27,6 +27,8 @@ pub struct Settings {
     pub notify_after: u32,
     pub reopen: bool,
     pub hints: bool,
+    /// The quick terminal's global shortcut, such as "Alt+Space", or empty for none.
+    pub quick_shortcut: String,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             notify_after: 10,
             reopen: true,
             hints: true,
+            quick_shortcut: String::new(),
         }
     }
 }
@@ -55,6 +58,9 @@ impl Settings {
         }
         if !NOTIFY_AFTER.contains(&self.notify_after) {
             self.notify_after = d.notify_after;
+        }
+        if !self.quick_shortcut.is_empty() && !crate::quick::valid(&self.quick_shortcut) {
+            self.quick_shortcut = d.quick_shortcut;
         }
         self
     }
@@ -116,7 +122,11 @@ pub struct Store {
 impl Store {
     pub fn load(&self, app: &AppHandle) {
         let path = app.path().app_config_dir().ok().map(|d| d.join("settings.json"));
-        self.current.lock().unwrap().0 = path.as_deref().and_then(read);
+        let saved = path.as_deref().and_then(read);
+        if let Some(s) = &saved {
+            crate::quick::start(app, &s.quick_shortcut);
+        }
+        self.current.lock().unwrap().0 = saved;
         *self.path.lock().unwrap() = path;
     }
 }
@@ -129,12 +139,14 @@ pub struct Update {
     revision: u64,
     /// True when nothing has been saved yet.
     fresh: bool,
+    /// False where the quick terminal's global shortcut can't work.
+    quick: bool,
 }
 
 #[tauri::command]
 pub fn settings_get(store: tauri::State<'_, Store>) -> Update {
     let (current, revision) = store.current.lock().unwrap().clone();
-    Update { fresh: current.is_none(), settings: current.unwrap_or_default(), revision }
+    Update { fresh: current.is_none(), settings: current.unwrap_or_default(), revision, quick: crate::quick::available() }
 }
 
 /// Changes some settings, saves them, and tells every window.
@@ -142,13 +154,15 @@ pub fn settings_get(store: tauri::State<'_, Store>) -> Update {
 pub fn settings_set(app: AppHandle, store: tauri::State<'_, Store>, changes: Value) -> Result<Update, String> {
     let update = {
         let mut current = store.current.lock().unwrap();
-        let next = current.0.clone().unwrap_or_default().merged(&changes);
+        let was = current.0.clone().unwrap_or_default();
+        let next = was.merged(&changes);
+        crate::quick::change(&app, &was.quick_shortcut, &next.quick_shortcut)?;
         if let Some(path) = store.path.lock().unwrap().as_deref() {
             write(path, &next).map_err(|e| format!("Couldn't save settings: {e}"))?;
         }
         current.0 = Some(next.clone());
         current.1 += 1;
-        Update { settings: next, revision: current.1, fresh: false }
+        Update { settings: next, revision: current.1, fresh: false, quick: crate::quick::available() }
     };
     let _ = app.emit("settings", &update);
     Ok(update)
@@ -184,6 +198,8 @@ mod tests {
         assert_eq!(Settings::default().merged(&json!({ "fontSize": 3.3 })).font_size, FONT_MIN);
         assert_eq!(Settings::default().merged(&json!({ "fontSize": 14.2 })).font_size, 14.0, "half sizes only");
         assert_eq!(Settings::default().merged(&json!({ "fontFamily": "  Fira Code  " })).font_family, "Fira Code");
+        assert_eq!(Settings::default().merged(&json!({ "quickShortcut": "Alt+Space" })).quick_shortcut, "Alt+Space");
+        assert_eq!(Settings::default().merged(&json!({ "quickShortcut": "Shift+KeyA" })).quick_shortcut, "", "a shortcut that would take a letter is dropped");
     }
 
     #[test]

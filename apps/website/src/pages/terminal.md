@@ -61,6 +61,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 - Your windows and tabs come back when you reopen it, splits and names included, with a fresh shell in each folder. Scrollback, output and commands are never saved.
 - A row of key hints that lights up as you use them. Hide it once you know them.
 - Settings (⌘,) for the font, text size, a light or dark look, and the rest, applied to every window at once.
+- A quick terminal: pick a shortcut such as ⌥Space, and it drops in at the top of the screen from any app, then hides when you click away.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.
 </section>
 

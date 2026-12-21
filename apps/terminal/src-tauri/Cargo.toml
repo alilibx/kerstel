@@ -17,6 +17,7 @@ arboard = "3"
 dirs = "6"
 tauri-plugin-opener = "2"
 notify-rust = "4"
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

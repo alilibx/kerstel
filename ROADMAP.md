@@ -79,7 +79,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [x] Reopen windows, tabs and their folders on relaunch, never their scrollback ([#153](https://github.com/alilibx/kerstel/issues/153))
 - [x] Drop a file on the terminal to paste its path ([#154](https://github.com/alilibx/kerstel/issues/154))
 - [x] Settings: font, a light theme that follows the system, and Option as Meta ([#155](https://github.com/alilibx/kerstel/issues/155))
-- [ ] A quick terminal on a global shortcut you choose ([#156](https://github.com/alilibx/kerstel/issues/156))
+- [x] A quick terminal on a global shortcut you choose ([#156](https://github.com/alilibx/kerstel/issues/156))
 
 ## 0.8.0: machines
 
