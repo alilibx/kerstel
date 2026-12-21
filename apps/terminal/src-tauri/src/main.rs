@@ -5,6 +5,7 @@ mod kerstel;
 mod links;
 mod notify;
 mod pty;
+mod quick;
 mod session;
 mod settings;
 
@@ -206,6 +207,17 @@ fn main() {
     };
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        // Off the main thread: the quick terminal may be opened for the first time.
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { quick::toggle(&app) });
+                    }
+                })
+                .build(),
+        )
         .manage(pty::Sessions::default())
         .manage(session::Session::default())
         .manage(settings::Store::default())
@@ -220,6 +232,8 @@ fn main() {
                 window.state::<pty::Sessions>().kill_owned_by(window.label());
                 window.state::<session::Session>().closed(window.app_handle(), window.label());
             }
+            // The quick terminal hides when you click away from it.
+            WindowEvent::Focused(false) if window.label() == quick::LABEL => quick::blurred(window),
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
                     window.state::<session::Session>().moved(&w);

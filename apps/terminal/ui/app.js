@@ -6,6 +6,10 @@
   const { invoke } = window.__TAURI__.core;
   const appWindow = window.__TAURI__.window.getCurrentWindow();
   const isMac = /Mac/.test(navigator.userAgent);
+  // The quick terminal (quick.rs): shown and hidden by a global shortcut, never
+  // saved for reopening.
+  const quick = window.__KT_START__?.quick === true;
+  if (quick) document.body.classList.add("quick");
   if (isMac) document.body.classList.add("mac");
   const $ = (id) => document.getElementById(id);
 
@@ -604,9 +608,11 @@
   }
   // Answers and events can cross: keep only what is newer than what this window has.
   let settingsRevision = -1;
+  let quickAvailable = true; // false where global shortcuts can't work (Wayland)
   function takeSettings(update) {
     if (!update || update.revision < settingsRevision) return;
     settingsRevision = update.revision;
+    quickAvailable = update.quick !== false;
     applySettings(update.settings);
   }
   /** Changes settings in every window. */
@@ -929,15 +935,18 @@
   const sheet = $("settings"), setBox = $("setBox"), setRows = $("setRows");
   const ROWS = KTSettings.rowsFor(isMac);
   let setSel = 0;
+  let recording = false; // the quick terminal row is waiting for keys
 
   function openSettings() {
     if (!pal.hidden) closePalette();
     sheet.hidden = false;
     setSel = 0;
+    recording = false;
     renderSettings();
   }
   function closeSettings() {
     if (sheet.hidden) return;
+    recording = false;
     const font = setRows.querySelector("input");
     if (font && font.value.trim() !== settings.fontFamily) changeSettings({ fontFamily: font.value });
     sheet.hidden = true;
@@ -957,7 +966,9 @@
       text.append(label);
       if (row.note) {
         const note = document.createElement("small");
-        note.textContent = isMac ? row.note : row.note.replace("⌘+ and ⌘−, and ⌘0", "Ctrl+Shift+= and Ctrl+Shift+−, and Ctrl+Shift+0");
+        note.textContent = row.kind === "shortcut" && !quickAvailable
+          ? "Global shortcuts don't work on Wayland, so the quick terminal is off."
+          : isMac ? row.note : row.note.replace("⌘+ and ⌘−, and ⌘0", "Ctrl+Shift+= and Ctrl+Shift+−, and Ctrl+Shift+0");
         text.append(note);
       }
       el.append(text, settingControl(row, draft));
@@ -977,6 +988,16 @@
       return b;
     };
     const box = document.createElement("div");
+    if (row.kind === "shortcut") {
+      const b = button(recording ? "Press the keys…" : KTShortcut.label(value, isMac), () => {
+        if (quickAvailable) { recording = !recording; renderSettings(); }
+      });
+      b.disabled = !quickAvailable;
+      b.setAttribute("aria-pressed", String(recording));
+      box.className = "setseg setkeys" + (recording ? " recording" : "");
+      box.append(b);
+      return box;
+    }
     if (row.kind === "font") {
       const input = document.createElement("input");
       input.value = draft ?? value;
@@ -1015,7 +1036,20 @@
     e.stopPropagation(); // the sheet's keys never reach the shell or the app's shortcuts
     const row = ROWS[setSel];
     const inInput = e.target.tagName === "INPUT";
-    if (e.key === "Escape" || actionFor(e) === "settings") { e.preventDefault(); closeSettings(); }
+    if (recording) { // every key belongs to the shortcut being recorded
+      e.preventDefault();
+      const stop = () => { recording = false; renderSettings(); };
+      if (e.key === "Escape") stop();
+      else if (e.key === "Backspace" || e.key === "Delete") changeSettings({ quickShortcut: "" }).finally(stop);
+      else {
+        const shortcut = KTShortcut.fromEvent(e);
+        if (shortcut) changeSettings({ quickShortcut: shortcut }).finally(stop);
+      }
+      return;
+    }
+    if (row.kind === "shortcut" && quickAvailable && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); recording = true; renderSettings(); }
+    else if (row.kind === "shortcut" && (e.key === "Backspace" || e.key === "Delete")) { e.preventDefault(); changeSettings({ quickShortcut: "" }); }
+    else if (e.key === "Escape" || actionFor(e) === "settings") { e.preventDefault(); closeSettings(); }
     else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); setSel = (setSel + 1) % ROWS.length; markSetting(); }
     else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); setSel = (setSel - 1 + ROWS.length) % ROWS.length; markSetting(); }
     else if (inInput && e.key === "Enter") { e.preventDefault(); e.target.blur(); setBox.focus(); } // its change event saves it
@@ -1313,6 +1347,7 @@
     try { reopened = reopenOn() && (await reopenTabs(saved)); }
     catch (e) { console.error("Could not reopen the saved tabs:", e); } // start fresh instead
     if (!reopened) await newTab(start.cwd || home || "/");
+    if (quick) return; // never saved: the shortcut brings it back as you left it
     saving = true;
     saveNow();
   })();

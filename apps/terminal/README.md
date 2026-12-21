@@ -21,8 +21,11 @@ adds a few quiet helpers:
   tabs, their names and splits, and a fresh shell in each pane's folder. Scrollback, output and
   commands are never saved. Turn it off in Settings.
 - **Settings** (⌘, or Ctrl+Shift+, on Linux): font, text size, a light or dark look (or follow
-  the system), Option as Meta on macOS, when to hear about long commands, reopening windows, and
-  key hints. A change applies to every window at once.
+  the system), Option as Meta on macOS, when to hear about long commands, reopening windows, key
+  hints, and the quick terminal's shortcut. A change applies to every window at once.
+- **Quick terminal**: choose a shortcut in Settings, such as ⌥Space, and it shows and hides a
+  terminal at the top of the screen from any app. It hides when you click elsewhere and keeps its
+  tabs. Off by default, and not available on Wayland.
 - **Drop a file to type its path**: drop files on a pane and their paths appear at its prompt,
   quoted for the shell and followed by a space. Nothing runs until you press Enter.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
