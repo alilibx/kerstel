@@ -1,12 +1,12 @@
 ---
 title: Deploying
-description: Deploy hosts do not need Kerstel. What the launcher does there, where the values come from, and the one mistake to avoid.
+description: Platform hosts do not need Kerstel, and a server of your own can hold only its own values. What the launcher does on a host, where the values come from, and the one mistake to avoid.
 section: docs
 order: 6
 ---
 # Deploying
 
-<p class="lede">Your deploy host never runs Kerstel. The scripts <code>init</code> wired still work there, and the values come from the host's own secret store.</p>
+<p class="lede">A platform host such as Vercel or Fly never runs Kerstel. The scripts <code>init</code> wired still work there, and the values come from the host's own secret store. A server of your own can run Kerstel as a machine, with only its own values.</p>
 
 ## What the launcher does on a host
 
@@ -16,7 +16,7 @@ order: 6
 kerstel: not installed here, running without it: next build
 ```
 
-That is the whole story. Do not install Kerstel on a host: it would create a vault there for nothing, and the host already has the values.
+That is the whole story on a platform host. Do not install Kerstel there: it would create a vault for nothing, and the host already has the values. A server of your own is different: see **Your own server** below.
 
 ## Where the values come from
 
@@ -34,6 +34,16 @@ Error: Publishable key not valid: ks:myapp
 ```
 
 If a value on a host looks like `ks:…` (or `kerstel://…` in a project set up with Kerstel 0.1), that key is missing from the host's settings. Add it there; there is nothing to fix in the repo.
+
+## Your own server
+
+On a server you run yourself, such as a VPS, Kerstel can hold that server's values, and only those. Add it as a [machine](/docs/machines) from one of your devices:
+
+```bash
+kerstel machine add prod-1 --grant myapp:prod --ssh deploy@203.0.113.7
+```
+
+It gets the values of `myapp` in `prod` and `myapp`'s values shared by every environment, and no key for anything else. The launcher finds `kerstel` there and runs `kerstel exec`, so `npm start` gets the `prod` values, and there are no environment settings to copy by hand. When you change a value on one of your devices, the server pulls the change within five minutes. When the server goes, `kerstel machine remove prod-1` replaces the keys it could read and names them, to rotate at the provider.
 
 ## What each host runs on its own
 
@@ -91,4 +101,4 @@ On your machine, under Bun, the hook resolves every reference in the environment
 2. Set every key on the host.
 3. Keep `.env` out of git, or commit it knowing that a key missing on the host shows up as a literal `ks:` value.
 4. In a Turborepo, add the three `KERSTEL_*` variables to `globalPassThroughEnv`.
-5. Do not install Kerstel on the host.
+5. Do not install Kerstel on a platform host. On a server of your own, add it as a machine instead.

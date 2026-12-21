@@ -7,6 +7,8 @@ import { formatReference, type SecretRef } from "./reference";
 import { cliName } from "./ui/cli-name";
 import { canonicalRoot } from "./vault/projects";
 import type { Lookup, Vault } from "./vault/store";
+import { entryOf, parseAccessList, type SignedAccessList } from "../../server/src/access-list";
+import { SYNC_META } from "./sync/state";
 
 /**
  * Environments: which value of a per-environment key code reads. Environments
@@ -271,6 +273,51 @@ export const MACHINE_META = "sync_machine";
 
 export function isMachineVault(vault: Pick<Vault, "getMeta">): boolean {
   return vault.getMeta(MACHINE_META) === "1";
+}
+
+/**
+ * On a machine, its end time and `--no-reveal`, from its own entry in the
+ * access list it trusts. Read without the data key, so the daemon, `run` and
+ * `resolve` can ask. Null on one of your devices, or with no list to read.
+ */
+export function machineLimits(vault: Pick<Vault, "getMeta">): { expiresAt: number | null; noReveal: boolean } | null {
+  if (!isMachineVault(vault)) return null;
+  try {
+    const signed = JSON.parse(vault.getMeta(SYNC_META.accessList) ?? "null") as SignedAccessList | null;
+    const deviceId = vault.getMeta(SYNC_META.deviceId);
+    if (!signed || !deviceId) return null;
+    const entry = entryOf(parseAccessList(signed.body), deviceId);
+    if (entry?.role !== "machine") return null;
+    return { expiresAt: entry.expiresAt ?? null, noReveal: entry.noReveal === true };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Spec §8.5: a machine past its end time stops handing out values. A
+ * courtesy, not enforcement: the server refuses it, and your devices remove
+ * it. Null while it may.
+ */
+export function machineEndedProblem(vault: Pick<Vault, "getMeta">, now: number = Date.now()): string | null {
+  const limits = machineLimits(vault);
+  if (limits?.expiresAt == null || limits.expiresAt > now) return null;
+  return (
+    `This machine's access ended ${new Date(limits.expiresAt).toLocaleString()}, so Kerstel here no longer hands out values. ` +
+    `To give it more time, run on one of your own devices: ${cliName()} machine extend <its name> --expires <when>`
+  );
+}
+
+/**
+ * Spec §10: on a machine added with `--no-reveal`, why Kerstel won't print a
+ * value. Null where it may. Apps still get theirs through `exec` and `run`.
+ */
+export function noRevealProblem(vault: Pick<Vault, "getMeta">): string | null {
+  if (!machineLimits(vault)?.noReveal) return null;
+  return (
+    "This machine was added with --no-reveal, so Kerstel here doesn't print, copy or write out values. " +
+    `Apps still get theirs through ${cliName()} exec and ${cliName()} run.`
+  );
 }
 
 /** Why a lookup found nothing, and what to type. Spec §4.2: it names the environment, and never falls back. */

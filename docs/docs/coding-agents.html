@@ -31,7 +31,7 @@
 </nav>
 </div>
 </header>
-<nav class="docs-nav" aria-label="Docs"><ul><li><a href="/docs/getting-started">Getting started</a></li><li><a href="/docs/cli">CLI reference</a></li><li><a href="/docs/how-it-works">How resolution works</a></li><li><a href="/docs/teams">Working with a team</a></li><li><a href="/docs/sync">Sync</a></li><li><a href="/docs/deploying">Deploying</a></li><li><a href="/docs/coding-agents" aria-current="page">Coding agents</a></li><li><a href="/docs/environments">Environments</a></li></ul></nav>
+<nav class="docs-nav" aria-label="Docs"><ul><li><a href="/docs/getting-started">Getting started</a></li><li><a href="/docs/cli">CLI reference</a></li><li><a href="/docs/how-it-works">How resolution works</a></li><li><a href="/docs/teams">Working with a team</a></li><li><a href="/docs/sync">Sync</a></li><li><a href="/docs/deploying">Deploying</a></li><li><a href="/docs/coding-agents" aria-current="page">Coding agents</a></li><li><a href="/docs/environments">Environments</a></li><li><a href="/docs/machines">Machines</a></li></ul></nav>
 <main class="wrap">
 <h1>Coding agents</h1>
 <p class="lede">A coding agent in your terminal runs as you. Kerstel keeps your secrets out of the project's files. A few habits keep them out of the agent's context too.</p><h2>What an agent can reach</h2>
@@ -41,6 +41,7 @@
 <li><strong>A record.</strong> <code>kerstel audit</code> lists every reveal, with the chain of programs that asked for it, such as <code>kerstel ← zsh ← claude</code>. If a reveal wasn&#39;t yours, rotate that key. See the <a href="/docs/cli">CLI reference</a>.</li>
 <li><strong>Advice.</strong> The note below tells an agent how to use Kerstel without seeing a value. An agent that follows it never needs to. One that ignores it still can.</li>
 </ul>
+<p>To keep prod values away from an agent altogether, run it in a sandbox that Kerstel treats as a machine: it gets only the environment you grant it, such as <code>dev</code>, for as long as you say. See <strong>An agent&#39;s sandbox</strong> in <a href="/docs/machines">Machines</a>.</p>
 <p>Approval dialogs that an agent can&#39;t answer, drawn by the OS and needing your fingerprint or password, are planned under &quot;access gating&quot; on the <a href="/roadmap">roadmap</a>. See the <a href="/security">security model</a> for what Kerstel does and doesn&#39;t protect against.</p>
 <h2>Tell your agents about Kerstel</h2>
 <p>Agents read instructions from a file in the repository: <code>AGENTS.md</code> for most of them, and <code>CLAUDE.md</code> for Claude Code. When a project has one of these files, <code>kerstel init</code> offers to add this note to it, in <code>AGENTS.md</code> when both exist:</p>

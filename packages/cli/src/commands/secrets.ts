@@ -1,6 +1,6 @@
 import { openContext, type CliContext } from "../context";
 import { machineRefusal } from "../sync/machine";
-import { chooseEnvironment, environmentFor, issueTicket, lookupFailure, takeEnvFlag } from "../environment";
+import { chooseEnvironment, environmentFor, issueTicket, lookupFailure, machineEndedProblem, noRevealProblem, takeEnvFlag } from "../environment";
 import { currentDir } from "../current-dir";
 import { vaultPath } from "../paths";
 import { readEnvironmentFacts } from "../vault/projects";
@@ -252,6 +252,11 @@ export async function getCommand(rawArgs: string[]): Promise<number> {
       return 1;
     }
     if (args.includes("--reveal")) {
+      const refused = noRevealProblem(ctx.vault) ?? machineEndedProblem(ctx.vault);
+      if (refused) {
+        fail(refused);
+        return 1;
+      }
       // This is one of only two places a plaintext value leaves the vault
       // without passing through the daemon (the other is `run`), so the audit
       // row the daemon would have written has to be written here. A reveal

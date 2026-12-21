@@ -17,6 +17,8 @@ Today, Kerstel's protection here is a record and some advice:
 - **A record.** `kerstel audit` lists every reveal, with the chain of programs that asked for it, such as `kerstel ← zsh ← claude`. If a reveal wasn't yours, rotate that key. See the [CLI reference](/docs/cli).
 - **Advice.** The note below tells an agent how to use Kerstel without seeing a value. An agent that follows it never needs to. One that ignores it still can.
 
+To keep prod values away from an agent altogether, run it in a sandbox that Kerstel treats as a machine: it gets only the environment you grant it, such as `dev`, for as long as you say. See **An agent's sandbox** in [Machines](/docs/machines).
+
 Approval dialogs that an agent can't answer, drawn by the OS and needing your fingerprint or password, are planned under "access gating" on the [roadmap](/roadmap). See the [security model](/security) for what Kerstel does and doesn't protect against.
 
 ## Tell your agents about Kerstel

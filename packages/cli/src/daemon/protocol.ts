@@ -19,6 +19,8 @@ export type ErrorCode =
   | "unauthorized"
   | "not_found"
   | "locked"
+  /** A machine past its end time, or a reveal on a machine added with --no-reveal (machines spec §8.5, §10). */
+  | "refused"
   | "unsupported_version"
   | "internal";
 

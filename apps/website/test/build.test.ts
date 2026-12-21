@@ -75,7 +75,7 @@ describe("build output", () => {
   });
 
   test("docs pages share the docs navigation in a fixed order", () => {
-    const expectedOrder = ["/docs/getting-started", "/docs/cli", "/docs/how-it-works", "/docs/teams", "/docs/sync", "/docs/deploying", "/docs/coding-agents", "/docs/environments"];
+    const expectedOrder = ["/docs/getting-started", "/docs/cli", "/docs/how-it-works", "/docs/teams", "/docs/sync", "/docs/deploying", "/docs/coding-agents", "/docs/environments", "/docs/machines"];
     for (const file of [
       "docs/getting-started.html",
       "docs/cli.html",
@@ -85,6 +85,7 @@ describe("build output", () => {
       "docs/deploying.html",
       "docs/coding-agents.html",
       "docs/environments.html",
+      "docs/machines.html",
     ]) {
       const html = readFileSync(join(out, file), "utf8");
       const hrefs = [...html.matchAll(/<nav class="docs-nav"[\s\S]*?<\/nav>/g)][0]?.[0] ?? "";

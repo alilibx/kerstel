@@ -87,7 +87,7 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 
 ## 0.8.0: machines
 
-- [ ] Machines: give a server, a CI runner, or an agent's sandbox only one project's secrets in one environment, read-only unless granted write, optionally until an end time, enforced by encryption ([#133](https://github.com/alilibx/kerstel/issues/133))
+- [x] Machines: give a server, a CI runner, or an agent's sandbox only one project's secrets in one environment, read-only unless granted write, optionally until an end time, enforced by encryption ([#133](https://github.com/alilibx/kerstel/issues/133))
 
 ## Next: access gating
 

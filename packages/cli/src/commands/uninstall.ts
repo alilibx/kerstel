@@ -17,6 +17,7 @@ import { readInstallRecord } from "../sync/install-record";
 import { fail, info, ok, yellow } from "../output";
 import { kerstelHome } from "../paths";
 import { emptyPlan, hasLoss, planUninstall, type RestoredProject, type UninstallPlan } from "../uninstall/plan";
+import { noRevealProblem } from "../environment";
 import { printBanner } from "../ui/banner";
 import { cliName } from "../ui/cli-name";
 import { step } from "../ui/steps";
@@ -316,7 +317,12 @@ export async function uninstallCommand(
   const ownsKey = keyBelongsToHome(existing.backend.name);
   if (existing.vault) {
     try {
-      plan = planUninstall(existing.vault, existing.key);
+      // Spec §10: on a machine added with --no-reveal, no value is written
+      // into a file. Kerstel wrote none there (`init` runs on your own
+      // devices), and your devices hold every value it has.
+      const noReveal = noRevealProblem(existing.vault);
+      plan = noReveal ? emptyPlan() : planUninstall(existing.vault, existing.key);
+      if (noReveal) info("This machine was added with --no-reveal, so its env files stay as they are, and no value is written out.");
       try {
         const config = loadSync(existing.vault, existing.key);
         if (config) {

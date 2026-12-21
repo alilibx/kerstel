@@ -73,7 +73,7 @@ import { cliName } from "../ui/cli-name";
 import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
 import { entryOf, parseAccessList } from "../../../server/src/access-list";
-import { MACHINE_META } from "../environment";
+import { MACHINE_META, noRevealProblem } from "../environment";
 import { machineSelf, machineSummary, rotateAdvice } from "../sync/machine";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
@@ -106,6 +106,8 @@ export interface SyncDeps {
   stdin?: () => Promise<string>;
   /** Whether standard input is a terminal, where `--server-value -` asks at a hidden prompt. Defaults to the real stream. */
   stdinIsTerminal?: boolean;
+  /** For tests: `machine add --ssh`'s join on the host, in place of the system `ssh`. Its exit code. */
+  sshJoin?: (target: string, value: string) => Promise<number>;
 }
 
 /** How often each side of a pairing asks the server for news. The new device's polls count against a per-address limit of 30 a minute. */
@@ -678,6 +680,11 @@ async function run(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     if (!sync) {
       notOn();
       return 1;
+    }
+    const refused = reveal ? noRevealProblem(ctx.vault) : null;
+    if (refused) {
+      fail(refused);
+      return 2;
     }
     let report: SyncReport | null = null;
     try {

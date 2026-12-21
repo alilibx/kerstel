@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { createChainSource, type ChainSource } from "../audit/chain";
-import { TICKET_VARIABLE, chooseEnvironment, isMachineVault, lookupFailure } from "../environment";
+import { TICKET_VARIABLE, chooseEnvironment, isMachineVault, lookupFailure, machineEndedProblem, noRevealProblem } from "../environment";
 import { canonicalRoot } from "../vault/projects";
 import type { Lookup, Vault } from "../vault/store";
 import {
@@ -166,6 +166,10 @@ export async function startDaemon(options: DaemonOptions): Promise<DaemonHandle>
           if (typeof scope !== "string" || typeof key !== "string") {
             return errorResponse(id, "bad_request", "resolve requires string scope and key");
           }
+          // Machines spec §8.5 and §10: read on every request, so an end time
+          // or --no-reveal a sync brought applies at once.
+          const refused = machineEndedProblem(vault) ?? (message.purpose === "reveal" ? noRevealProblem(vault) : null);
+          if (refused) return errorResponse(id, "refused", refused);
 
           // The environment: the ticket's, or the one the CLI would pick for
           // this working directory with no flag. Never the daemon's own

@@ -1,3 +1,4 @@
+import type { DeviceOut } from "../../../server/src/protocol";
 import {
   accessListHash,
   entryOf,
@@ -371,6 +372,45 @@ export function machineAccess(vault: Vault, dataKey: Buffer): MachineAccess | nu
 export function machineRefusesCommand(vault: Vault, command: string): string | null {
   if (!isMachineVault(vault)) return null;
   return `${command} runs on your own devices. A machine holds only what it was granted: change it from one of your devices.`;
+}
+
+/** A machine as `machine ls`, `show` and `doctor` show it, from the trusted list and the server's device rows. */
+export interface MachineView {
+  name: string;
+  id: string;
+  grants: NamedGrant[];
+  expiresAt: number | null;
+  noReveal: boolean;
+  lastSeen: number | null;
+  version: string | null;
+}
+
+/**
+ * Every machine, by name, on one of your devices. Names open with the
+ * directory key. With `refresh`, the latest list is fetched first; `doctor`
+ * reads the one this device holds, and writes nothing.
+ */
+export async function listMachines(sync: SyncContext, refresh = true): Promise<MachineView[]> {
+  if (refresh) await refreshTrust(sync);
+  const list = trustedList(sync).list;
+  const { devices } = await sync.client.devices();
+  const byId = new Map<string, DeviceOut>(devices.map((d) => [d.id, d]));
+  return list.devices
+    .filter((d) => d.role === "machine")
+    .map((entry) => {
+      const d = byId.get(entry.id);
+      const name = d ? verifiedName(sync.config.syncKey, sync.config.vaultId, d)?.name : undefined;
+      return {
+        name: name ?? `(unnamed ${entry.id.slice(0, 6)})`,
+        id: entry.id,
+        grants: ownGrants(sync.config, entry),
+        expiresAt: entry.expiresAt ?? null,
+        noReveal: entry.noReveal === true,
+        lastSeen: d?.lastSeen ?? null,
+        version: d?.version ?? null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // ---- Changing and removing machines, on one of your devices ------------------------------------

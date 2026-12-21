@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { openContext } from "../context";
-import { TICKET_VARIABLE, environmentFor, issueTicket, takeEnvFlag } from "../environment";
+import { TICKET_VARIABLE, environmentFor, issueTicket, machineEndedProblem, takeEnvFlag } from "../environment";
 import { ensureDaemon } from "../daemon/client";
 import { findShadowedBinaries, shadowedBinaryMessage } from "../init/shadow";
 import { fail } from "../output";
@@ -156,13 +156,20 @@ export async function execCommand(rawArgs: string[]): Promise<number> {
   // file has already been dropped, and handed to the hook as a ticket it
   // can't forge. Environments and machines spec §4.2.
   let choice;
+  let ended: string | null;
   try {
     choice = environmentFor(ctx.vault, { flag: flags.env });
+    // The daemon refuses each value too; this says so before the app starts.
+    ended = machineEndedProblem(ctx.vault);
   } finally {
     ctx.vault.close();
   }
   if (!choice.ok) {
     fail(choice.message);
+    return 1;
+  }
+  if (ended) {
+    fail(ended);
     return 1;
   }
 

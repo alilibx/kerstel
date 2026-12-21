@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Machines · Kerstel</title>
+<meta name="description" content="Give a server, a CI runner or an agent's sandbox only the projects and environments it needs, enforced by encryption, with an end time and a list of keys to rotate when it goes.">
+<link rel="canonical" href="https://kerstel.dev/docs/machines">
+<meta property="og:title" content="Machines · Kerstel">
+<meta property="og:description" content="Give a server, a CI runner or an agent's sandbox only the projects and environments it needs, enforced by encryption, with an end time and a list of keys to rotate when it goes.">
+<meta property="og:url" content="https://kerstel.dev/docs/machines">
+<meta property="og:image" content="https://kerstel.dev/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Kerstel: local-first secrets for Node and Bun. No account, no cloud, no telemetry.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://kerstel.dev/og.jpg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="/"><img src="/icon-light.png" alt="" width="28" height="28">Kerstel</a>
+<nav class="site-nav" aria-label="Site">
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/security">Security</a>
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+</nav>
+</div>
+</header>
+<nav class="docs-nav" aria-label="Docs"><ul><li><a href="/docs/getting-started">Getting started</a></li><li><a href="/docs/cli">CLI reference</a></li><li><a href="/docs/how-it-works">How resolution works</a></li><li><a href="/docs/teams">Working with a team</a></li><li><a href="/docs/sync">Sync</a></li><li><a href="/docs/deploying">Deploying</a></li><li><a href="/docs/coding-agents">Coding agents</a></li><li><a href="/docs/environments">Environments</a></li><li><a href="/docs/machines" aria-current="page">Machines</a></li></ul></nav>
+<main class="wrap">
+<h1>Machines</h1>
+<p class="lede">A machine is a server, a CI runner, or an agent's sandbox that gets only what you grant it, such as <code>myapp</code> in <code>prod</code>. It never holds a key for anything else, so it can't read anything else, not even as ciphertext.</p><p>Your laptops are your <strong>devices</strong>: each holds every value and can change anything. A machine is different. You add it from one of your devices, it gets the keys of exactly the projects and environments you name, and it reads only, unless you let it write. Machines use <a href="/docs/sync">sync</a> and <a href="/docs/environments">environments</a>, so set those up first. A machine needs a <code>kerstel-server</code> from 0.7.1 or later.</p>
+<h2>Add a machine</h2>
+<p>On one of your devices:</p>
+<pre><code class="language-bash">kerstel machine add prod-1 --grant myapp:prod
+</code></pre>
+<p>It prints one line, <code>kerstel machine join ks1-…</code>, and copies it to the clipboard when it can. Run that line on the machine. The machine creates its own vault, joins, pulls the values of <code>myapp</code> in <code>prod</code> and <code>myapp</code>&#39;s values shared by every environment, and says what it can read:</p>
+<pre><code>This machine can read myapp in prod (12 keys).
+Apps here use prod.
+</code></pre>
+<p>The line works once, for 10 minutes (<code>--valid 24h</code> for up to a day). Anyone who has it can join as that machine, so send it privately. If <code>machine add</code> stops waiting, your device&#39;s next sync adds the machine once it joins, while the line still works.</p>
+<p><strong>Over SSH, in one command.</strong> If you can already <code>ssh</code> to the machine, let Kerstel do the rest:</p>
+<pre><code class="language-bash">kerstel machine add prod-1 --grant myapp:prod --ssh deploy@203.0.113.7
+</code></pre>
+<p>It connects with the system <code>ssh</code>, so your keys, agent, <code>~/.ssh/config</code> and known-hosts checks apply. It installs <code>kerstel</code> there if it isn&#39;t already, then runs <code>kerstel machine join -</code> with the line on the session&#39;s input, so the line never appears on your screen, in a process list, or in a shell history.</p>
+<p><strong>Options:</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--grant &lt;project:env&gt;</code></td>
+<td>What it reads. Repeat it, or separate with commas: <code>--grant myapp:prod,billing:prod</code>. A grant includes the project&#39;s values shared by every environment.</td>
+</tr>
+<tr>
+<td><code>--write</code></td>
+<td>It may also change the values of its environments. It never changes a value shared by every environment.</td>
+</tr>
+<tr>
+<td><code>--expires &lt;when&gt;</code></td>
+<td><code>30m</code>, <code>8h</code>, <code>7d</code>, or a date such as <code>2027-01-31</code>. From then on the server refuses it, and your next sync removes it.</td>
+</tr>
+<tr>
+<td><code>--no-reveal</code></td>
+<td>Kerstel on the machine won&#39;t print a value. Apps still get theirs. See below.</td>
+</tr>
+</tbody></table>
+</div><h2>Running apps on a machine</h2>
+<p>Nothing about your project changes. The scripts <code>kerstel init</code> wired run <code>kerstel exec</code> on the machine, as on your laptop, so <code>npm start</code> gets the <code>prod</code> values. <code>kerstel run -- &lt;command&gt;</code> works for anything else.</p>
+<p>A machine granted one environment uses it everywhere. On a machine granted several, such as <code>myapp:staging</code> and <code>myapp:prod</code> on one box, pick one per checkout by running <code>kerstel env use prod</code> in the project&#39;s folder. Until you do, Kerstel there names the environments it has and refuses to guess.</p>
+<p>A read-only machine never pushes. <code>kerstel set</code> there refuses: <code>This machine can only read myapp:prod. Change values from one of your devices.</code></p>
+<p>A machine keeps its vault on disk, so it suits a server or a long-lived runner. A container that starts empty each time would have to join again each time.</p>
+<h2>Change and remove machines</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>kerstel machine ls</code></td>
+<td>Every machine, its grants, its end time, when it last synced, and its Kerstel version</td>
+</tr>
+<tr>
+<td><code>kerstel machine show prod-1</code></td>
+<td>One machine, with the names of the keys each grant covers, never a value</td>
+</tr>
+<tr>
+<td><code>kerstel machine grant prod-1 myapp:staging</code></td>
+<td>Give it more. No key changes, and on its next sync it pulls the values already set there.</td>
+</tr>
+<tr>
+<td><code>kerstel machine revoke prod-1 myapp:staging</code></td>
+<td>Take a grant away. <code>--write</code> takes away only write, and keeps read.</td>
+</tr>
+<tr>
+<td><code>kerstel machine extend prod-1 --expires 7d</code></td>
+<td>Move its end time. <code>--expires never</code> takes it away.</td>
+</tr>
+<tr>
+<td><code>kerstel machine remove prod-1</code></td>
+<td>Remove it</td>
+</tr>
+</tbody></table>
+</div><p>When a machine loses something, by <code>revoke</code>, <code>remove</code>, or its end time passing, Kerstel replaces the keys of exactly what it lost. Every value there is encrypted again under a new key that only your devices and the machines still granted it get, so it can&#39;t read anything set from then on. A machine that keeps syncing deletes those values. Your other machines, and its other grants, keep their keys.</p>
+<p>A removed machine may still have the values it already pulled, and Kerstel can&#39;t take them back. So every removal ends by naming them:</p>
+<pre><code>prod-1 could read 12 keys, and may have kept them. Rotate any it should no longer hold at the provider: DATABASE_URL, STRIPE_SECRET_KEY, …
+</code></pre>
+<p><strong>End times.</strong> At a machine&#39;s end time, three things stop it:</p>
+<ul>
+<li>Kerstel on the machine stops handing out values, and says how to get more time. That is a courtesy: it&#39;s the machine&#39;s own code.</li>
+<li>The server refuses every request from it.</li>
+<li>The first of your devices to sync afterwards removes it, replacing the keys as above. That includes the sync your devices run every five minutes on their own. A sync in the background saves the keys to rotate, and the next command you run prints them.</li>
+</ul>
+<p><strong><code>kerstel doctor</code></strong> on one of your devices lists your machines under <strong>Your machines</strong>: when each last synced and which Kerstel it runs. It warns when one runs an older Kerstel, and reports a problem when one&#39;s end time has passed and it hasn&#39;t been removed yet. On a machine, its <strong>Access</strong> row shows what it may read and when that ends.</p>
+<h2>An agent&#39;s sandbox</h2>
+<p>An agent that runs your tests needs dev values, not prod ones. Make its sandbox a machine with the narrowest grant, an end time, and <code>--no-reveal</code>:</p>
+<pre><code class="language-bash">kerstel machine add agent-box --grant myapp:dev --expires 8h --no-reveal --ssh agent@sandbox
+</code></pre>
+<ul>
+<li>Its apps and tests get the <code>dev</code> values through the wired scripts, as on your laptop.</li>
+<li>It never holds a key for <code>prod</code>, so nothing it does can leak a prod value.</li>
+<li>After eight hours it is refused and removed, and the keys it could read are replaced.</li>
+<li>With <code>--no-reveal</code>, Kerstel there refuses to print a value: <code>get --reveal</code>, <code>resolve</code>, a reveal in <code>kerstel ui</code> or Kerstel Terminal, <code>sync --reveal</code>, and <code>uninstall</code> writing values back into env files. Apps still get theirs through <code>kerstel exec</code> and <code>kerstel run</code>.</li>
+</ul>
+<p><strong><code>--no-reveal</code> is a guardrail, not a boundary.</strong> It stops an agent from casually printing a value with Kerstel. A program running as the same OS user can still read the machine&#39;s key and decrypt its vault, and an app can print its own environment. Where you can, run the agent as a different OS user from the one that owns <code>~/.kerstel</code>. The grant is what protects your other environments: the sandbox never holds their keys.</p>
+<p>See <a href="/docs/coding-agents">Coding agents</a> for working with an agent on your own laptop, and the <a href="/security">security model</a> for what a machine can and can&#39;t do.</p>
+
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<span>Kerstel · MIT License</span>
+<nav aria-label="Footer">
+<a href="https://github.com/alilibx/kerstel">GitHub</a>
+<a href="/security">Security</a>
+<a href="/docs">Docs</a>
+<a href="/terminal">Terminal</a>
+<a href="/changelog">Changelog</a>
+<a href="/roadmap">Roadmap</a>
+<a href="https://github.com/alilibx/kerstel/blob/main/LICENSE">License</a>
+</nav>
+</div>
+</footer>
+<script src="/hero.js" defer></script>
+</body>
+</html>

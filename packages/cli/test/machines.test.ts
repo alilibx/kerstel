@@ -4,6 +4,14 @@ import { join } from "node:path";
 import { createApp } from "../../server/src/app";
 import { openDatabase } from "../../server/src/db";
 import { envCommand } from "../src/commands/env";
+import { getCommand } from "../src/commands/secrets";
+import { uninstallCommand } from "../src/commands/uninstall";
+import { runCommand } from "../src/commands/run";
+import { LineDecoder, PROTOCOL_VERSION, encodeMessage, type Response } from "../src/daemon/protocol";
+import { MACHINE_JOIN_SCRIPT, sshMachineJoin } from "../src/sync/remote";
+import { vaultData } from "../src/tui/data";
+import { createConnection } from "node:net";
+import { bootDaemon, cleanupDaemons } from "./helpers/boot-daemon";
 import { machineCommand } from "../src/commands/machine";
 import { clientFor, contextFor, syncCommand } from "../src/commands/sync";
 import type { CliContext } from "../src/context";
@@ -29,7 +37,8 @@ import { isolateEnv, restoreEnv } from "./helpers/isolate-env";
 
 const SERVER = "http://127.0.0.1:8787";
 const dirs: string[] = [];
-afterEach(() => {
+afterEach(async () => {
+  await cleanupDaemons();
   restoreEnv();
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
@@ -169,15 +178,7 @@ describe("adding and joining", () => {
     const s = server();
     const a = await owner(s);
     const m = device();
-    const log0 = captureLog();
-    try {
-      // Refused until every reveal path honours it (plan, C4).
-      expect(await machineCommand(["add", "prod-1", "--grant", "app:prod", "--no-reveal"], deps(s, a))).toBe(2);
-    } finally {
-      log0.restore();
-    }
-    expect(log0.text()).toContain("--no-reveal isn't available yet");
-    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod", "--expires", "8h"])).codes).toEqual([0, 0]);
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod", "--expires", "8h", "--no-reveal"])).codes).toEqual([0, 0]);
     const log = captureLog();
     try {
       expect(await machineCommand(["ls"], deps(s, a))).toBe(0);
@@ -190,11 +191,13 @@ describe("adding and joining", () => {
     const out = log.text();
     expect(out).toContain("prod-1  app:prod");
     expect(out).toContain("prod-1  app:prod  ends ");
+    expect(out).toContain("no reveal");
+    expect(out).toContain("Kerstel there won't print a value. Apps still get theirs.");
     expect(out).toContain("app:prod: 2 keys: DATABASE_URL, PORT");
     expect(out).toMatch(/prod-1 \(Linux|prod-1 \(macOS|prod-1 \(/);
     expect(out).toContain("machine");
     const json = JSON.parse(out.split("\n").find((l) => l.startsWith("[{"))!);
-    expect(json[0]).toMatchObject({ name: "prod-1", grants: [{ project: "app", environment: "prod", access: "read" }], noReveal: false, joined: true });
+    expect(json[0]).toMatchObject({ name: "prod-1", grants: [{ project: "app", environment: "prod", access: "read" }], noReveal: true, joined: true });
     expect(out).not.toContain("canary");
   });
 
@@ -702,5 +705,181 @@ describe("changing machines: review fixes", () => {
     expect(removed.out).not.toContain("Forgot late-box");
     expect(a.with((v) => pendingJoins(v, a.key)).map((p) => p.name)).toEqual(["late-box"]);
     expect((await machineCmd(a, s, ["remove", "late-box"])).out).toContain("Forgot late-box");
+  });
+});
+
+describe("no reveal, end times on the machine, and --ssh", () => {
+  /** Runs `use` as the CLI would on `d`: its home, its key in the file backend. Output captured. */
+  const asCli = async <T>(d: Device, use: () => Promise<T>): Promise<{ result: T; out: string }> => {
+    process.env.KERSTEL_HOME = d.home;
+    writeFileSync(join(d.home, "vault.key"), d.key.toString("base64"), { mode: 0o600 });
+    const log = captureLog();
+    try {
+      return { result: await use(), out: log.text() };
+    } finally {
+      log.restore();
+    }
+  };
+  const ask = (sock: string, message: unknown): Promise<Response> =>
+    new Promise((resolve, reject) => {
+      const decoder = new LineDecoder();
+      const conn = createConnection(sock);
+      conn.on("error", reject);
+      conn.on("connect", () => conn.write(encodeMessage(message)));
+      conn.on("data", (chunk) => {
+        for (const line of decoder.push(chunk)) {
+          conn.end();
+          resolve(JSON.parse(line) as Response);
+          return;
+        }
+      });
+    });
+  /** A daemon serving a vault with `m`'s machine settings and a dev value. */
+  const daemonLike = async (m: Device) => {
+    const booted = await bootDaemon({ prefix: "machines", token: "test-token-0123456789" });
+    m.with((v) => {
+      for (const k of [SYNC_META.machine, SYNC_META.deviceId, SYNC_META.accessList]) booted.vault.setMeta(k, v.getMeta(k)!);
+    });
+    booted.vault.addEnvironment("dev");
+    booted.vault.setSecret(DB, "postgres://daemon-canary", "dev");
+    const resolve = (purpose?: "reveal") =>
+      ask(booted.sock, { v: PROTOCOL_VERSION, id: "1", token: "test-token-0123456789", op: "resolve", scope: "app", key: "DATABASE_URL", ...(purpose ? { purpose } : {}) });
+    return resolve;
+  };
+
+  test("--no-reveal: Kerstel on the machine prints no value, and apps still get theirs", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    const added = await addMachine(a, m, s, ["agent-box", "--grant", "app:dev", "--expires", "8h", "--no-reveal"]);
+    expect(added.codes).toEqual([0, 0]);
+    expect(added.out).toContain("--no-reveal stops Kerstel on agent-box from printing a value");
+
+    const got = await asCli(m, () => getCommand(["app/DATABASE_URL", "--reveal"]));
+    expect(got.result).toBe(1);
+    expect(got.out).toContain("This machine was added with --no-reveal");
+    expect(got.out).not.toContain("canary");
+    expect((await asCli(m, () => getCommand(["app/DATABASE_URL"]))).result).toBe(0);
+
+    // An app still gets the value: the child checks it without printing it.
+    process.env.DATABASE_URL = "ks:app/DATABASE_URL";
+    const ran = await asCli(m, () => runCommand(["--", "sh", "-c", 'test "$DATABASE_URL" = postgres://dev-canary']));
+    expect(ran.result).toBe(0);
+    delete process.env.DATABASE_URL;
+
+    expect(m.with((v) => {
+      try {
+        return vaultData(v, "dev").reveal(DB);
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })).toContain("--no-reveal");
+    const synced = await sync(m, s, ["--reveal"]);
+    expect(synced.code).toBe(2);
+    expect(synced.out).toContain("--no-reveal");
+
+    // uninstall writes no value into a file: a dry run shows nothing to restore.
+    const project = mkdtempSync(join(m.home, "checkout-"));
+    writeFileSync(join(project, ".env"), "DATABASE_URL=ks:app/DATABASE_URL\n");
+    m.with((v) => v.registerProject("app", project));
+    const dry = await asCli(m, () => uninstallCommand(["--dry-run"], undefined, { path: join(m.home, "no-binary"), compiled: false }, { fetch: s.fetch, timer }));
+    expect(dry.result).toBe(0);
+    expect(dry.out).toContain("This machine was added with --no-reveal, so its env files stay as they are");
+    expect(dry.out).not.toContain("canary");
+
+    // The daemon: a reveal is refused, an app's read is not.
+    const resolve = await daemonLike(m);
+    expect(await resolve("reveal")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await resolve()).toMatchObject({ ok: true, value: "postgres://daemon-canary" });
+  });
+
+  test("a machine past its end time hands out no values, and says how to get more time", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["temp", "--grant", "app:dev", "--expires", "30m"])).codes).toEqual([0, 0]);
+    const resolve = await daemonLike(m);
+    expect(await resolve()).toMatchObject({ ok: true });
+    setSystemTime(new Date(Date.now() + 31 * 60_000));
+    try {
+      const got = await asCli(m, () => getCommand(["app/DATABASE_URL", "--reveal"]));
+      expect(got.result).toBe(1);
+      expect(got.out).toContain("This machine's access ended");
+      expect(got.out).toContain("machine extend <its name> --expires <when>");
+      process.env.DATABASE_URL = "ks:app/DATABASE_URL";
+      expect((await asCli(m, () => runCommand(["--", "true"]))).out).toContain("This machine's access ended");
+      delete process.env.DATABASE_URL;
+      expect(await resolve()).toMatchObject({ ok: false, error: { code: "refused" } });
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("--ssh joins the host over SSH, and the line never shows here", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    const hosts: string[] = [];
+    const sshJoin = async (target: string, value: string) => {
+      hosts.push(target);
+      return machineCommand(["join", "-"], deps(s, m, { deviceName: "hostname-of-the-box", stdin: async () => value }));
+    };
+    const log = captureLog();
+    let code: number;
+    try {
+      code = await machineCommand(["add", "prod-1", "--grant", "app:prod", "--ssh", "deploy@prod-1.example"], deps(s, a, { sshJoin }));
+    } finally {
+      log.restore();
+    }
+    expect(code).toBe(0);
+    expect(hosts).toEqual(["deploy@prod-1.example"]);
+    expect(log.text()).toContain("Joining prod-1 over SSH to deploy@prod-1.example");
+    expect(log.text()).toContain("Added prod-1.");
+    expect(log.text()).not.toMatch(/ks1-/);
+    expect(m.with((v) => v.getSecret(DB, "prod"))).toBe("postgres://prod-canary");
+  });
+
+  test("--ssh that fails adds nothing, and closes the line", async () => {
+    const s = server();
+    const a = await owner(s);
+    const out = await (async () => {
+      const log = captureLog();
+      try {
+        return { code: await machineCommand(["add", "prod-1", "--grant", "app:prod", "--ssh", "nowhere"], deps(s, a, { sshJoin: async () => 255 })), text: log.text() };
+      } finally {
+        log.restore();
+      }
+    })();
+    expect(out.code).toBe(1);
+    expect(out.text).toContain("Joining prod-1 over SSH failed (ssh couldn't connect), so nothing was added.");
+    expect(a.with((v) => pendingJoins(v, a.key))).toEqual([]);
+    expect(s.db.query("SELECT COUNT(*) AS n FROM pairings").get()).toEqual({ n: 0 });
+    const log = captureLog();
+    try {
+      expect(await machineCommand(["add", "prod-1", "--grant", "app:prod", "--ssh", "-oProxyCommand=x"], deps(s, a))).toBe(2);
+    } finally {
+      log.restore();
+    }
+  });
+
+  test("the SSH session runs kerstel machine join - with the value on stdin, never in its command", async () => {
+    let seen: { argv: string[]; stdin: string } | null = null;
+    const spawn = (argv: string[], o: { stdin: "inherit" | string }) => {
+      seen = { argv, stdin: o.stdin as string };
+      const empty = () => new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+      return { stdout: empty(), stderr: empty(), exited: Promise.resolve(0) };
+    };
+    expect(await sshMachineJoin("deploy@box", "ks1-secret-value", { spawn, write: () => {} })).toBe(0);
+    expect(seen!.stdin).toBe("ks1-secret-value\n");
+    expect(seen!.argv.join(" ")).not.toContain("ks1-secret-value");
+    expect(seen!.argv.slice(0, 2)).toEqual(["ssh", "-T"]);
+    await expect(sshMachineJoin("-oProxyCommand=x", "v", { spawn })).rejects.toThrow("Not an SSH host");
+
+    // The script itself, with a stand-in kerstel on PATH that reports how it was run.
+    const bin = mkdtempSync(join(device().home, "bin-"));
+    writeFileSync(join(bin, "kerstel"), '#!/bin/sh\necho "args: $*"\necho "stdin: $(cat)"\n', { mode: 0o755 });
+    const proc = Bun.spawn(["sh", "-c", MACHINE_JOIN_SCRIPT], { stdin: new Blob(["ks1-secret-value\n"]), stdout: "pipe", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } });
+    expect(await proc.exited).toBe(0);
+    expect(await new Response(proc.stdout).text()).toBe("args: machine join -\nstdin: ks1-secret-value\n");
   });
 });

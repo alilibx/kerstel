@@ -1,5 +1,4 @@
 import type { AccessEntry } from "../../../server/src/access-list";
-import type { DeviceOut } from "../../../server/src/protocol";
 import { copyToClipboard } from "../clipboard";
 import { openContext, type CliContext } from "../context";
 import { bold, dim, fail, info, ok, yellow } from "../output";
@@ -9,8 +8,11 @@ import { changeMachines, ensureSlice, refreshTrust, trustedList } from "../sync/
 import { emptyReport } from "../sync/engine";
 import { parseSliceName, sliceName } from "../sync/format2";
 import { encodeJoinValue } from "../sync/join-value";
+import { sshMachineJoin } from "../sync/remote";
 import {
   completeJoin,
+  listMachines,
+  type MachineView,
   grantedSliceNames,
   grantLabel,
   keysInGrant,
@@ -39,8 +41,8 @@ import { POLL_MS, contextFor, explain, join, lockedOpen, notOn, plural, waitFor,
  */
 
 const usage = () => `Usage:
-  ${cliName()} machine add <name> --grant <project:env>[,…] [--write] [--expires <when>] [--valid <time>]
-                                       Show a one-time line that adds a machine
+  ${cliName()} machine add <name> --grant <project:env>[,…] [--write] [--expires <when>] [--no-reveal] [--valid <time>] [--ssh <host>]
+                                       Show a one-time line that adds a machine, or join it over SSH
   ${cliName()} machine join [<value> | -]   On the machine: join with that line (- reads it from stdin)
   ${cliName()} machine ls [--json]          Machines, their grants, end times and last sync
   ${cliName()} machine show <name>          One machine, with the keys its grants cover
@@ -100,6 +102,7 @@ interface AddFlags {
   expires?: string;
   noReveal: boolean;
   valid?: string;
+  ssh?: string;
 }
 
 function addFlags(args: string[]): AddFlags | { error: string } {
@@ -126,6 +129,10 @@ function addFlags(args: string[]): AddFlags | { error: string } {
       const v = value("--valid");
       if (v === null) return { error: "--valid needs a time, such as 24h." };
       out.valid = v;
+    } else if (arg === "--ssh" || arg.startsWith("--ssh=")) {
+      const v = value("--ssh");
+      if (v === null || v === "" || v.startsWith("-")) return { error: "--ssh needs a host you can already reach with ssh, such as --ssh deploy@203.0.113.7." };
+      out.ssh = v;
     } else if (arg === "--write") out.write = true;
     else if (arg === "--no-reveal") out.noReveal = true;
     else if (arg.startsWith("-")) return { error: `Unknown option ${arg}.` };
@@ -158,11 +165,6 @@ async function add(args: string[], deps: SyncDeps, open: () => Promise<CliContex
   if ("error" in flags) {
     fail(flags.error);
     console.log(usage());
-    return 2;
-  }
-  if (flags.noReveal) {
-    // Not until every reveal path honours it (plan, C4): a flag that promised it and didn't would be worse than none.
-    fail("--no-reveal isn't available yet: Kerstel can't keep a machine from printing a value until a coming release.");
     return 2;
   }
   if (!NAME.test(flags.name)) {
@@ -225,20 +227,35 @@ async function add(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     // stops waiting is added by this device's next sync.
     ctx.vault.transaction(() => savePendingJoins(ctx.vault, ctx.dataKey, [...pendingJoins(ctx.vault, ctx.dataKey), pending]));
 
-    const line = `${cliName()} machine join ${encodeJoinValue({ urls: sync.config.servers, pin: sync.config.pin, secret, machine: true })}`;
+    const value = encodeJoinValue({ urls: sync.config.servers, pin: sync.config.pin, secret, machine: true });
+    const line = `${cliName()} machine join ${value}`;
     console.log(`${bold(flags.name)} will be able to ${flags.write ? "read and write" : "read"} ${grants.map(grantLabel).join(", ")}${expiresAt ? ` until ${new Date(expiresAt).toLocaleString()}` : ""}.`);
-    console.log(`On ${flags.name}, run:`);
-    console.log("");
-    console.log(`  ${line}`);
-    console.log("");
-    const copied = (deps.clipboard ?? copyToClipboard)(line);
-    const lasts = flags.valid === undefined ? "10 minutes" : flags.valid;
-    console.log(
-      dim(
-        `${copied ? "Copied to the clipboard. " : ""}It works once, for ${lasts}, and anyone who has it can join as ${flags.name}: ` +
-          "send it privately, over SSH or pasted into a terminal.",
-      ),
-    );
+    // Spec §8.1: over SSH the line goes on the session's stdin, never on screen.
+    let sshExit: number | null = null;
+    let sshRun: Promise<number> | null = null;
+    if (flags.ssh !== undefined) {
+      console.log(`Joining ${flags.name} over SSH to ${flags.ssh}. Kerstel is installed there first if it isn't already.`);
+      sshRun = (deps.sshJoin ?? sshMachineJoin)(flags.ssh, value).then(
+        (code) => (sshExit = code),
+        (error: Error) => {
+          fail(error.message);
+          return (sshExit = 255);
+        },
+      );
+    } else {
+      console.log(`On ${flags.name}, run:`);
+      console.log("");
+      console.log(`  ${line}`);
+      console.log("");
+      const copied = (deps.clipboard ?? copyToClipboard)(line);
+      const lasts = flags.valid === undefined ? "10 minutes" : flags.valid;
+      console.log(
+        dim(
+          `${copied ? "Copied to the clipboard. " : ""}It works once, for ${lasts}, and anyone who has it can join as ${flags.name}: ` +
+            "send it privately, over SSH or pasted into a terminal.",
+        ),
+      );
+    }
     if (flags.noReveal) {
       console.log(
         yellow(
@@ -247,12 +264,14 @@ async function add(args: string[], deps: SyncDeps, open: () => Promise<CliContex
         ),
       );
     }
-    console.log(dim(`Waiting for ${flags.name}. You can stop waiting: this device's next sync adds it once it joins.`));
+    if (sshRun === null) console.log(dim(`Waiting for ${flags.name}. You can stop waiting: this device's next sync adds it once it joins.`));
 
-    let outcome: JoinOutcome | null;
+    let outcome: JoinOutcome | { state: "ssh_failed" } | null;
     try {
       outcome = await waitFor(
         async () => {
+          // A session that ended without joining never will: stop waiting.
+          if (sshExit !== null && sshExit !== 0) return { state: "ssh_failed" as const };
           const o = await completeJoin(sync, pending);
           return o.state === "waiting" ? null : o;
         },
@@ -266,6 +285,14 @@ async function add(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     }
     const left = pendingJoins(ctx.vault, ctx.dataKey).filter((p) => p.pairingId !== pairingId);
     savePendingJoins(ctx.vault, ctx.dataKey, left);
+    if (outcome?.state === "ssh_failed") {
+      // The line was never shown, so nobody else can use it: close it.
+      await sync.client.closePairing(pairingId).catch(() => undefined);
+      fail(`Joining ${flags.name} over SSH failed (${sshExit === 255 ? "ssh couldn't connect" : `exit ${sshExit}`}), so nothing was added. Check that ssh ${flags.ssh} works, then run machine add again.`);
+      return 1;
+    }
+    // The host prints what it can read once it has its keys.
+    if (sshRun !== null && outcome?.state === "added") await sshRun;
     if (outcome === null || outcome.state === "expired") {
       fail(`The line expired before ${flags.name} used it. Run ${cliName()} machine add again for a new one.`);
       return 1;
@@ -282,39 +309,6 @@ async function add(args: string[], deps: SyncDeps, open: () => Promise<CliContex
 }
 
 // ---- ls and show ----------------------------------------------------------------------------
-
-interface MachineView {
-  name: string;
-  id: string;
-  grants: NamedGrant[];
-  expiresAt: number | null;
-  noReveal: boolean;
-  lastSeen: number | null;
-  version: string | null;
-}
-
-async function machines(sync: SyncContext): Promise<MachineView[]> {
-  await refreshTrust(sync);
-  const list = trustedList(sync).list;
-  const { devices } = await sync.client.devices();
-  const byId = new Map<string, DeviceOut>(devices.map((d) => [d.id, d]));
-  return list.devices
-    .filter((d) => d.role === "machine")
-    .map((entry) => {
-      const d = byId.get(entry.id);
-      const name = d ? verifiedName(sync.config.syncKey, sync.config.vaultId, d)?.name : undefined;
-      return {
-        name: name ?? `(unnamed ${entry.id.slice(0, 6)})`,
-        id: entry.id,
-        grants: ownGrants(sync.config, entry),
-        expiresAt: entry.expiresAt ?? null,
-        noReveal: entry.noReveal === true,
-        lastSeen: d?.lastSeen ?? null,
-        version: d?.version ?? null,
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
 
 function ends(expiresAt: number | null, now: number): string {
   if (expiresAt === null) return "no end time";
@@ -356,7 +350,7 @@ async function list(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     if (!sync) return 1;
     let views: MachineView[];
     try {
-      views = await machines(sync);
+      views = await listMachines(sync);
     } catch (error) {
       fail(`Could not list machines: ${explain(error)}`);
       return 1;
@@ -420,7 +414,7 @@ async function show(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     if (!sync) return 1;
     let views: MachineView[];
     try {
-      views = await machines(sync);
+      views = await listMachines(sync);
     } catch (error) {
       fail(`Could not read the machines: ${explain(error)}`);
       return 1;
@@ -454,7 +448,7 @@ async function show(args: string[], deps: SyncDeps, open: () => Promise<CliConte
 
 /** The machine called `wanted`, joined, with its current entry. Null after saying why not. */
 async function machineNamed(sync: SyncContext, wanted: string): Promise<MachineView | null> {
-  const views = await machines(sync);
+  const views = await listMachines(sync);
   const m = views.find((v) => v.name.toLowerCase() === wanted.toLowerCase());
   if (m) return m;
   if (pendingJoins(sync.vault, sync.dataKey).some((p) => p.name.toLowerCase() === wanted.toLowerCase())) {
