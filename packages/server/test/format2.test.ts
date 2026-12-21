@@ -473,7 +473,9 @@ describe("machines", () => {
     return { owner, chain, machine, prod, dev, other, head: pushed.head as number };
   }
 
-  const change = (owner: Device, payload: unknown) => v2(owner, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, payload);
+  const headOf = () => (h.db.query("SELECT head FROM vaults").get() as { head: number }).head;
+  const change = (owner: Device, payload: Record<string, unknown>) =>
+    v2(owner, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, { baseRevision: headOf(), ...payload });
   const rotateSlices = (owner: Device, payload: unknown) => v2(owner, "POST", `/v1/vaults/${owner.vaultId}/slice-epochs`, payload);
   const keysOf = async (d: Device) => (await body(await v2(d, "GET", `/v1/vaults/${d.vaultId}/keys`))).slices.map((s: { id: string }) => s.id).sort();
 
@@ -516,7 +518,11 @@ describe("machines", () => {
       "does not have",
     );
     // A machine may not change the list at all.
-    const own = await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, { accessList: chain.next([entryOf(owner), keep], owner), sliceKeys: {} });
+    const own = await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/access-lists`, {
+      accessList: chain.next([entryOf(owner), keep], owner),
+      sliceKeys: {},
+      baseRevision: headOf(),
+    });
     expect(own.status).toBe(403);
     expect(h.db.query("SELECT MAX(version) AS v FROM access_lists").get()).toEqual({ v: 2 });
   });
@@ -562,6 +568,14 @@ describe("machines", () => {
 
     const stale = await change(owner, { accessList: chain.next([entryOf(owner), readOnly], owner), sliceKeys: {}, records: resigned(rev - 1) });
     expect((await body(stale)).error).toBe("vault_moved");
+    // The machine pushed after the owner read the vault: its record wouldn't be re-signed.
+    const unseen = await change(owner, {
+      accessList: chain.next([entryOf(owner), readOnly], owner),
+      sliceKeys: {},
+      records: resigned(rev),
+      baseRevision: rev - 1,
+    });
+    expect((await body(unseen)).error).toBe("vault_moved");
     expect(h.db.query("SELECT MAX(version) AS v FROM access_lists").get()).toEqual({ v: 2 });
 
     const accessList = chain.next([entryOf(owner), readOnly], owner);
@@ -606,9 +620,12 @@ describe("machines", () => {
     expect(rows.filter((r) => r.slice_id !== other).map((r) => r.id).sort()).toEqual(ok.records.map((r) => r.id).sort());
     expect(rows.filter((r) => r.slice_id === other)).toHaveLength(1);
     // The vault's epoch and the directory key stay; every device pulls in full.
-    expect(h.db.query("SELECT epoch, pruned_rev FROM vaults").get()).toEqual({ epoch: 1, pruned_rev: head });
-    const behind = await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/records?since=1`);
+    const after = (await body(res)).head as number;
+    expect(h.db.query("SELECT epoch, pruned_rev FROM vaults").get()).toEqual({ epoch: 1, pruned_rev: after });
+    // Even a device already at the old head learns its record IDs went.
+    const behind = await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/records?since=${head}`);
     expect((await body(behind)).error).toBe("full_pull_required");
+    expect((await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/records?since=${after}`)).status).toBe(200);
   });
 
   test("revoking one grant rotates only that slice, and an owner can't be removed this way", async () => {
@@ -647,6 +664,32 @@ describe("machines", () => {
     expect(await keysOf(machine)).toEqual([prod]);
     const pulled = await body(await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/records?since=0&full=1`));
     expect(pulled.records.map((r: { slice: string }) => r.slice)).toEqual([prod]);
+  });
+
+  test("a machine with no grants left can still be removed, and nobody pulls in full for it", async () => {
+    const { owner, chain, machine, head } = await vaultWithMachine(() => []);
+    const accessList = chain.next([entryOf(owner)], owner);
+    const res = await rotateSlices(owner, { accessList, baseRevision: head, removeDevices: [machine.id], slices: [], records: [] });
+    expect(res.status).toBe(200);
+    chain.accept(accessList);
+    expect(h.db.query("SELECT COUNT(*) AS n FROM devices").get()).toEqual({ n: 1 });
+    expect(h.db.query("SELECT head, pruned_rev FROM vaults").get()).toEqual({ head, pruned_rev: 0 });
+  });
+
+  test("a change may not take the vault past its size limit", async () => {
+    const { owner, chain, machine, dev } = await vaultWithMachine(({ dev }) => [{ slice: dev, access: "write" }]);
+    const written = record(dev);
+    const pushed = await body(await v2(machine, "POST", `/v1/vaults/${owner.vaultId}/records`, { epoch: 1, records: [written] }));
+    // The other three records fill the vault to 30 KiB short of its limit.
+    h.db.query("UPDATE records SET size = ? WHERE id != ?").run(Math.floor((8 * 1024 * 1024 - 30 * 1024) / 3), written.id);
+    const resign = (bytes: number) =>
+      change(owner, {
+        accessList: chain.next([entryOf(owner), machineEntry(machine, [{ slice: dev, access: "read" }])], owner),
+        sliceKeys: {},
+        records: [{ id: written.id, baseRev: pushed.accepted[0].rev, slice: dev, sliceEpoch: 1, blob: blob(bytes) }],
+      });
+    expect((await body(await resign(60 * 1024))).error).toBe("vault_full");
+    expect((await resign(1024)).status).toBe(200);
   });
 
   test("a machine can't list the vault's devices", async () => {

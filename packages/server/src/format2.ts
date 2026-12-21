@@ -486,6 +486,7 @@ export function createFormat2(ctx: Format2Context) {
       keyEntries.map(([deviceId, keys]) => [id(deviceId, "sliceKeys key"), sealedMap(keys, `sliceKeys.${deviceId}`, LIMITS.slicesPerVault)]),
     );
     const records = resignedRecords(body.records);
+    const baseRevision = count(body.baseRevision, "baseRevision");
     const vaultId = caller.vault_id;
 
     const out = db.transaction(() => {
@@ -502,6 +503,15 @@ export function createFormat2(ctx: Format2Context) {
         const has = readableBy(next, slices, d.id);
         if (had.some((slice) => !has.includes(slice))) {
           fail(400, "bad_request", "A machine that loses read access to a slice needs that slice's key replaced: POST /slice-epochs.");
+        }
+        // A machine losing write access may have pushed since the caller
+        // read the vault: that record wouldn't be re-signed, and every device
+        // would refuse it. So the caller must have seen everything.
+        const writable = (list: AccessList) => (entryOf(list, d.id)?.grants ?? []).filter((g) => g.access === "write").map((g) => g.slice);
+        const nowWritable = writable(next);
+        if (writable(previous.list).some((slice) => !nowWritable.includes(slice))) {
+          const head = db.query<{ head: number }, [string]>("SELECT head FROM vaults WHERE id = ?").get(vaultId)!.head;
+          if (baseRevision !== head) fail(409, "vault_moved", `The vault is at revision ${head}, not ${baseRevision}. Pull, then try again.`);
         }
         const gained = has.filter((slice) => !had.includes(slice));
         if (!sameSet(sliceKeys.get(d.id)?.keys() ?? [], gained)) {
@@ -536,7 +546,13 @@ export function createFormat2(ctx: Format2Context) {
         }
         update.run(++head, r.blob, base64urlBytes(r.blob), t, r.sliceEpoch, r.gone ? 1 : 0, vaultId, r.id);
       }
-      if (head !== vault.head) db.query("UPDATE vaults SET head = ? WHERE id = ?").run(head, vaultId);
+      if (head !== vault.head) {
+        const bytes = db
+          .query<{ bytes: number }, [string]>("SELECT COALESCE(SUM(size), 0) AS bytes FROM records WHERE vault_id = ?")
+          .get(vaultId)!.bytes;
+        if (bytes > LIMITS.vaultBytes) fail(413, "vault_full", `A vault holds at most ${LIMITS.vaultBytes} bytes.`);
+        db.query("UPDATE vaults SET head = ? WHERE id = ?").run(head, vaultId);
+      }
       return { version: next.version, head };
     })();
     return json(200, out);
@@ -605,7 +621,10 @@ export function createFormat2(ctx: Format2Context) {
         if ((d.grants ?? []).some((g) => !known.has(g.slice))) fail(400, "bad_request", "A grant names a slice this vault does not have.");
       }
       const lost = slices.filter((s) => readersOf(previous.list, s.id).some((d) => !readersOf(next, s.id).includes(d)));
-      if (lost.length === 0) fail(400, "bad_request", "No device loses access to a slice. Change the list with POST /access-lists.");
+      // A machine with no grants left loses nothing, but is still removed here.
+      if (lost.length === 0 && removeDevices.length === 0) {
+        fail(400, "bad_request", "No device loses access to a slice. Change the list with POST /access-lists.");
+      }
       if (!sameSet(rotated.map((s) => s.id), lost.map((s) => s.id))) {
         fail(400, "bad_request", "slices must be exactly the slices some device can no longer read.");
       }
@@ -633,8 +652,10 @@ export function createFormat2(ctx: Format2Context) {
       let head = before;
       const ids = [...rotatedIds];
       const marks = ids.map(() => "?").join(", ");
-      db.query(`DELETE FROM records WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
-      db.query(`DELETE FROM slice_keys WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
+      if (ids.length > 0) {
+        db.query(`DELETE FROM records WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
+        db.query(`DELETE FROM slice_keys WHERE vault_id = ? AND slice_id IN (${marks})`).run(vaultId, ...ids);
+      }
       const updateSlice = db.query("UPDATE slices SET epoch = ?, sealed_name = ? WHERE vault_id = ? AND id = ?");
       const insertKey = db.query("INSERT INTO slice_keys (vault_id, device_id, slice_id, epoch, sealed) VALUES (?, ?, ?, ?, ?)");
       for (const s of rotated) {
@@ -658,9 +679,14 @@ export function createFormat2(ctx: Format2Context) {
       if (totals.bytes > LIMITS.vaultBytes) fail(413, "vault_full", `A vault holds at most ${LIMITS.vaultBytes} bytes.`);
       const removeDevice = db.query("DELETE FROM devices WHERE vault_id = ? AND id = ?");
       for (const deviceId of removeDevices) removeDevice.run(vaultId, deviceId);
-      // The old record IDs are gone, which a device pulling from its cursor
-      // would never learn: every device pulls in full, as after a rotation.
-      db.query("UPDATE vaults SET head = ?, pruned_rev = ? WHERE id = ?").run(head, before, vaultId);
+      if (ids.length > 0) {
+        // The old record IDs are gone, which a device pulling from its cursor
+        // would never learn, even one already at the old head: so every cursor
+        // from before this request is behind the pruned mark, and pulls in
+        // full. A revision of its own covers slices that held no records.
+        if (head === before) head++;
+        db.query("UPDATE vaults SET head = ?, pruned_rev = ? WHERE id = ?").run(head, head, vaultId);
+      }
       return { head, slices: rotated.map((s) => ({ id: s.id, epoch: s.epoch })) };
     })();
     return json(200, out);

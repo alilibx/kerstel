@@ -354,6 +354,12 @@ export interface RotateBodyV2 extends Omit<RotateBody, "records"> {
 export interface ChangeAccessBody {
   /** The next version: the same devices, keys and roles, every owner's entry unchanged. */
   accessList: SignedAccessList;
+  /**
+   * The vault head the caller pulled up to. When a machine loses write access,
+   * 409 `vault_moved` if the vault moved on: the machine may have pushed a
+   * record the caller didn't re-sign.
+   */
+  baseRevision: number;
   /** For each machine, the key of every slice it reads now and didn't before, sealed to it: device ID to slice ID to seal. */
   sliceKeys: Record<string, Record<string, string>>;
   /**
