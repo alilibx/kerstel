@@ -13,7 +13,7 @@ import { sealRecord } from "../src/sync/format2";
 import type { Fetch } from "../src/sync/http";
 import { encodeJoinValue, parseJoinValue } from "../src/sync/join-value";
 import { machineAccess, machineRefusal, parseExpiry, parseGrants, pendingJoins, savePendingJoins } from "../src/sync/machine";
-import { loadSync } from "../src/sync/state";
+import { loadSync, setFullPull } from "../src/sync/state";
 import type { SyncTimer } from "../src/sync/timer";
 import { generateDataKey } from "../src/vault/crypto";
 import { openVault, type Vault } from "../src/vault/store";
@@ -423,5 +423,166 @@ describe("parsing", () => {
       chooseEnvironment({ env: {}, environments: ["prod", "staging"], machine: true, checkout: { rootPath: "/srv/app", environment: "staging" } }),
     ).toMatchObject({ ok: true, environment: "staging" });
     expect(chooseEnvironment({ env: { KERSTEL_ENV: "dev" }, environments: ["prod"], machine: true })).toMatchObject({ ok: false });
+  });
+});
+
+describe("changing and removing machines", () => {
+  const machineCmd = async (d: Device, s: Server, args: string[]) => {
+    const log = captureLog();
+    try {
+      return { code: await machineCommand(args, deps(s, d)), out: log.text() };
+    } finally {
+      log.restore();
+    }
+  };
+  const sliceEpoch = (d: Device, name: string) => d.with((v) => loadSync(v, d.key)!.v2!.slices.find((x) => x.name === name)?.epoch);
+  const entryOn = (d: Device, s: Server) => {
+    const id = d.with((v) => loadSync(v, d.key)!.deviceId);
+    const row = s.db.query("SELECT body FROM access_lists ORDER BY version DESC LIMIT 1").get() as { body: string };
+    return (JSON.parse(row.body) as { devices: { id: string; grants?: { slice: string; access: string }[]; expiresAt?: number }[] }).devices.find((x) => x.id === id);
+  };
+
+  test("grant gives a machine another environment without replacing any key", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod"])).codes).toEqual([0, 0]);
+    const epochs = ["app:prod", "app:dev", "app:*"].map((n) => sliceEpoch(a, n));
+    const granted = await machineCmd(a, s, ["grant", "prod-1", "app:dev"]);
+    expect(granted.code).toBe(0);
+    expect(granted.out).toContain("prod-1 now has app:dev, app:prod.");
+    expect(["app:prod", "app:dev", "app:*"].map((n) => sliceEpoch(a, n))).toEqual(epochs);
+    expect((await machineCmd(a, s, ["grant", "prod-1", "app:dev"])).out).toContain("prod-1 already has that.");
+
+    expect((await sync(m, s)).code).toBe(0);
+    expect(m.with((v) => [v.listEnvironments(), v.getSecret(DB, "dev"), v.getSecret(DB, "prod")])).toEqual([
+      ["dev", "prod"],
+      "postgres://dev-canary",
+      "postgres://prod-canary",
+    ]);
+  });
+
+  test("revoke replaces only the keys the machine loses, drops those values on it, and names the keys to rotate", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod,app:dev"])).codes).toEqual([0, 0]);
+    const before = { prod: sliceEpoch(a, "app:prod"), dev: sliceEpoch(a, "app:dev"), shared: sliceEpoch(a, "app:*") };
+    const revoked = await machineCmd(a, s, ["revoke", "prod-1", "app:prod"]);
+    expect(revoked.code).toBe(0);
+    expect(revoked.out).toContain("prod-1 now has app:dev.");
+    expect(revoked.out).toContain("Replaced the keys of app:prod");
+    expect(revoked.out).toContain("prod-1 could read 1 key, and may have kept them. Rotate any it should no longer hold at the provider: DATABASE_URL");
+    expect(revoked.out).not.toContain("canary");
+    // Only prod's key changed: dev and the shared values stay with the machine.
+    expect([sliceEpoch(a, "app:prod"), sliceEpoch(a, "app:dev"), sliceEpoch(a, "app:*")]).toEqual([before.prod! + 1, before.dev, before.shared]);
+
+    // The machine drops prod, and a new prod value never reaches it.
+    a.with((v) => v.setSecret(DB, "postgres://prod-after", "prod"));
+    expect((await sync(a, s)).code).toBe(0);
+    expect((await sync(m, s)).code).toBe(0);
+    expect(m.with((v) => [v.listEnvironments(), v.getSecret(DB, "prod"), v.getSecret(DB, "dev"), v.getSecret(PORT)])).toEqual([
+      ["dev"],
+      null,
+      "postgres://dev-canary",
+      "3000",
+    ]);
+    // Your device still reads every value, in full.
+    a.with((v) => setFullPull(v, true));
+    const full = await sync(a, s);
+    expect(full.code).toBe(0);
+    expect(full.out).not.toContain("not signed");
+    expect(a.with((v) => [v.getSecret(DB, "prod"), v.getSecret(DB, "dev")])).toEqual(["postgres://prod-after", "postgres://dev-canary"]);
+
+    // The project's last grant takes its shared values with it.
+    expect((await machineCmd(a, s, ["revoke", "prod-1", "app:dev"])).out).toContain("prod-1 now has no grants.");
+    expect(entryOn(m, s)?.grants).toEqual([]);
+    expect((await sync(m, s)).code).toBe(0);
+    expect(m.with((v) => [v.listEnvironments(), v.getSecret(PORT)])).toEqual([[], null]);
+  });
+
+  test("revoke --write keeps read, and signs again what the machine wrote, so your devices keep it", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["ci", "--grant", "app:prod", "--write"])).codes).toEqual([0, 0]);
+    m.with((v) => v.setSecret(DB, "postgres://set-by-ci", "prod"));
+    expect((await sync(m, s)).code).toBe(0);
+    const epoch = sliceEpoch(a, "app:prod");
+    const revoked = await machineCmd(a, s, ["revoke", "ci", "app:prod", "--write"]);
+    expect(revoked.code).toBe(0);
+    expect(revoked.out).toContain("ci now has app:prod.");
+    expect(revoked.out).toContain("Signed 1 value ci wrote again");
+    expect(sliceEpoch(a, "app:prod")).toBe(epoch);
+    expect(m.with((v) => machineRefusal(v, m.key, "app", "prod"))).toBeNull(); // not yet synced
+    expect((await sync(m, s)).code).toBe(0);
+    expect(m.with((v) => machineRefusal(v, m.key, "app", "prod"))).toContain("can only read app:prod");
+    a.with((v) => setFullPull(v, true));
+    const full = await sync(a, s);
+    expect(full.out).not.toContain("not signed");
+    expect(a.with((v) => v.getSecret(DB, "prod"))).toBe("postgres://set-by-ci");
+  });
+
+  test("extend moves the end time, or takes it away, with no new key", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod", "--expires", "1h"])).codes).toEqual([0, 0]);
+    const epoch = sliceEpoch(a, "app:prod");
+    expect((await machineCmd(a, s, ["extend", "prod-1", "--expires", "7d"])).code).toBe(0);
+    expect(entryOn(m, s)?.expiresAt).toBeGreaterThan(Date.now() + 6 * 86_400_000);
+    expect((await machineCmd(a, s, ["extend", "prod-1", "--expires", "never"])).out).toContain("prod-1 has no end time now.");
+    expect(entryOn(m, s)).not.toHaveProperty("expiresAt");
+    expect((await machineCmd(a, s, ["extend", "prod-1", "--expires", "soon"])).code).toBe(2);
+    expect((await machineCmd(a, s, ["extend", "nobody", "--expires", "1h"])).out).toContain("No machine is called nobody.");
+    expect(sliceEpoch(a, "app:prod")).toBe(epoch);
+  });
+
+  test("remove takes the machine out, replaces the keys it read, and names them", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod"])).codes).toEqual([0, 0]);
+    const removed = await machineCmd(a, s, ["remove", "prod-1"]);
+    expect(removed.code).toBe(0);
+    expect(removed.out).toContain("Removed prod-1. The keys of app:*, app:prod were replaced");
+    expect(removed.out).toContain("prod-1 could read 2 keys, and may have kept them. Rotate any it should no longer hold at the provider: DATABASE_URL, PORT");
+    expect(removed.out).not.toContain("canary");
+    expect((await sync(m, s)).code).not.toBe(0);
+    expect((await machineCmd(a, s, ["ls", "--json"])).out.trim()).toBe("[]");
+    expect((await sync(a, s)).code).toBe(0);
+  });
+
+  test("a machine still waiting to join is forgotten, and its line stops working", async () => {
+    const s = server();
+    const a = await owner(s);
+    const secret = newPairingSecret();
+    const pairingId = pairingIdOf(secret);
+    await clientFor(a.with((v) => loadSync(v, a.key)!), { fetch: s.fetch, now: tick(s) }).openPairing(pairingId);
+    a.with((v) =>
+      savePendingJoins(v, a.key, [{ pairingId, secret: secret.toString("base64url"), name: "late-box", grants: [{ scope: "app", environment: "dev", access: "read" }], until: Date.now() + 600_000 }]),
+    );
+    expect((await machineCmd(a, s, ["grant", "late-box", "app:prod"])).out).toContain("late-box hasn't joined yet.");
+    const removed = await machineCmd(a, s, ["remove", "late-box"]);
+    expect(removed.out).toContain("Forgot late-box");
+    expect(a.with((v) => pendingJoins(v, a.key))).toEqual([]);
+    expect(s.db.query("SELECT COUNT(*) AS n FROM pairings").get()).toEqual({ n: 0 });
+  });
+
+  test("the first sync of one of your devices after a machine's end time removes it", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["temp", "--grant", "app:prod", "--expires", "30m"])).codes).toEqual([0, 0]);
+    expect((await sync(a, s)).out).not.toContain("Removed temp");
+    s.clock.t += 31 * 60_000;
+    // The server refuses the machine at once; your next sync removes it.
+    expect((await sync(m, s)).code).not.toBe(0);
+    const synced = await sync(a, s);
+    expect(synced.code).toBe(0);
+    expect(synced.out).toContain("Removed temp: its access ended, and the keys it could read were replaced.");
+    expect(synced.out).toContain("temp could read 2 keys");
+    expect(entryOn(m, s)).toBeUndefined();
+    expect((await sync(a, s)).out).not.toContain("Removed temp");
   });
 });

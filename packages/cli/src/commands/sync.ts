@@ -74,7 +74,7 @@ import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
 import { entryOf, parseAccessList } from "../../../server/src/access-list";
 import { MACHINE_META } from "../environment";
-import { machineSelf, machineSummary } from "../sync/machine";
+import { machineSelf, machineSummary, rotateAdvice } from "../sync/machine";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
 import { runWizard } from "../sync/wizard";
@@ -194,7 +194,7 @@ function isUnpinnedSelfSigned(error: unknown): boolean {
   return /self[- ]signed/i.test(error.message);
 }
 
-const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [] });
+const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [], expired: [] });
 
 export const isInteractive = (deps: SyncDeps) => deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
 
@@ -519,7 +519,13 @@ export function clientFor(config: SyncConfig, deps: Pick<SyncDeps, "fetch" | "no
 export function contextFor(ctx: CliContext, deps: SyncDeps): SyncContext | null {
   const config = loadSync(ctx.vault, ctx.dataKey);
   if (!config) return null;
-  return { vault: ctx.vault, dataKey: ctx.dataKey, config, client: clientFor(config, deps, ctx.vault.getMeta(SYNC_META.lastAddress)) };
+  return {
+    vault: ctx.vault,
+    dataKey: ctx.dataKey,
+    config,
+    client: clientFor(config, deps, ctx.vault.getMeta(SYNC_META.lastAddress)),
+    ...(deps.now ? { now: deps.now } : {}),
+  };
 }
 
 export const notOn = () =>
@@ -775,6 +781,12 @@ async function finish(
   options: { keep: "local" | "remote" | null; reveal: boolean; deps: SyncDeps },
 ): Promise<number> {
   for (const name of report.machines) ok(`Added the machine ${name}. It pulls what it was granted as it finishes joining.`);
+  for (const m of report.expired) {
+    ok(`Removed ${m.name}: its access ended, and the keys it could read were replaced.`);
+    const advice = rotateAdvice(m.name, m.keys);
+    if (advice) info(advice);
+  }
+  if (report.expiredProblem) console.log(yellow(`!  A machine's access ended, but removing it failed: ${report.expiredProblem} The next sync tries again.`));
   if (report.applied.length > 0) ok(`Pulled ${plural(report.applied.length, "change")} from your other devices.`);
   if (report.pushed.length > 0) ok(`Pushed ${plural(report.pushed.length, "change")}.`);
   for (const dir of report.backups) info(`Values a pull replaced are in the encrypted backup at ${dir}`);
@@ -1051,7 +1063,7 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
       forgetSync(ctx.vault);
       removeTimer(deps);
       ok("Sync is off for this machine. What it pulled stays here.");
-      info(`It stays in the vault, with its grants, until one of your own devices removes it: ${cliName()} sync remove-device <name>`);
+      info(`It stays in the vault, with its grants, until one of your own devices removes it: ${cliName()} machine remove <name>`);
       return 0;
     }
     try {
@@ -1460,7 +1472,7 @@ export async function join(
       fail(
         machine
           ? "What the server sent is not what your device confirmed, so this machine did not join and nothing was saved. " +
-              `On your device, remove it (${cliName()} sync remove-device <its name>), then add it again. If it happens again, do not trust this server.`
+              `On your device, remove it (${cliName()} machine remove <its name>), then add it again. If it happens again, do not trust this server.`
           : "The key the server sent is not the one the other device confirmed, so this device did not join and nothing " +
               `was saved. On the other device, remove this one (${cliName()} sync remove-device "${me.name}"), then pair again. ` +
               "If it happens again, do not trust this server.",

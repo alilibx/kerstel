@@ -466,7 +466,7 @@ function accessCheck(facts: DoctorFacts): Check | null {
   if (!machine) return null;
   const parts = [`a machine · ${machine.grants.length === 0 ? "no grants" : machine.grants.join(", ")}`];
   if (machine.noReveal) parts.push("no reveal");
-  const fix = "one of your own devices can give it a new end time";
+  const fix = `on one of your own devices: ${facts.cli} machine extend <name> --expires <when>`;
   if (machine.expiresAt === null) return { group: "machine", status: "info", label: "Access", detail: parts.join(" · ") };
   const now = facts.now ?? Date.now();
   const at = new Date(machine.expiresAt).toLocaleString();

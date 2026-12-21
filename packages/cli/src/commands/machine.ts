@@ -5,12 +5,18 @@ import { openContext, type CliContext } from "../context";
 import { bold, dim, fail, info, ok, yellow } from "../output";
 import { newPairingSecret, pairingIdOf, verifiedName } from "../sync/crypto";
 import type { SyncContext } from "../sync/engine";
-import { refreshTrust, trustedList } from "../sync/engine2";
+import { changeMachines, ensureSlice, refreshTrust, trustedList } from "../sync/engine2";
+import { emptyReport } from "../sync/engine";
+import { parseSliceName, sliceName } from "../sync/format2";
 import { encodeJoinValue } from "../sync/join-value";
 import {
   completeJoin,
+  grantedSliceNames,
   grantLabel,
   keysInGrant,
+  keysInSlices,
+  rotateAdvice,
+  sliceNamesOf,
   machineSelf,
   machineSummary,
   ownGrants,
@@ -37,7 +43,14 @@ const usage = () => `Usage:
                                        Show a one-time line that adds a machine
   ${cliName()} machine join [<value> | -]   On the machine: join with that line (- reads it from stdin)
   ${cliName()} machine ls [--json]          Machines, their grants, end times and last sync
-  ${cliName()} machine show <name>          One machine, with the keys its grants cover`;
+  ${cliName()} machine show <name>          One machine, with the keys its grants cover
+  ${cliName()} machine grant <name> <project:env>… [--write]
+                                       Give it more, or write where it reads
+  ${cliName()} machine revoke <name> <project:env>… [--write]
+                                       Take grants away (--write: only write)
+  ${cliName()} machine extend <name> --expires <when|never>
+                                       Move its end time
+  ${cliName()} machine remove <name>        Remove it, and replace the keys it could read`;
 
 export async function machineCommand(args: string[], deps: SyncDeps = {}): Promise<number> {
   const [sub, ...rest] = args;
@@ -47,6 +60,9 @@ export async function machineCommand(args: string[], deps: SyncDeps = {}): Promi
   if (sub === "join") return join(rest, deps, open, "machine");
   if (sub === "ls" || sub === "list") return list(rest, deps, plain);
   if (sub === "show") return show(rest, deps, plain);
+  if (sub === "grant" || sub === "revoke") return regrant(sub, rest, deps, open);
+  if (sub === "extend") return extend(rest, deps, open);
+  if (sub === "remove" || sub === "rm") return remove(rest, deps, open);
   if (sub === undefined || sub === "--help" || sub === "help") {
     console.log(usage());
     return sub === undefined ? 2 : 0;
@@ -432,4 +448,211 @@ async function show(args: string[], deps: SyncDeps, open: () => Promise<CliConte
   } finally {
     ctx.vault.close();
   }
+}
+
+// ---- grant, revoke, extend, remove ---------------------------------------------------------
+
+/** The machine called `wanted`, joined, with its current entry. Null after saying why not. */
+async function machineNamed(sync: SyncContext, wanted: string): Promise<MachineView | null> {
+  const views = await machines(sync);
+  const m = views.find((v) => v.name.toLowerCase() === wanted.toLowerCase());
+  if (m) return m;
+  if (pendingJoins(sync.vault, sync.dataKey).some((p) => p.name.toLowerCase() === wanted.toLowerCase())) {
+    fail(`${wanted} hasn't joined yet. Remove it with ${cliName()} machine remove ${wanted}, then add it again as you want it.`);
+  } else {
+    fail(`No machine is called ${wanted}. ${cliName()} machine ls lists them.`);
+  }
+  return null;
+}
+
+/** Runs `change` against one of your devices' sync, reporting a failure as `what`. */
+async function withOwner(
+  deps: SyncDeps,
+  open: () => Promise<CliContext>,
+  what: string,
+  change: (sync: SyncContext) => Promise<number>,
+): Promise<number> {
+  const ctx = await open();
+  try {
+    const sync = ownerSync(ctx, deps);
+    if (!sync) return 1;
+    try {
+      return await change(sync);
+    } catch (error) {
+      fail(`Could not ${what}: ${explain(error)}`);
+      return 1;
+    }
+  } finally {
+    ctx.vault.close();
+  }
+}
+
+/**
+ * `machine grant` and `machine revoke` (spec §8.4). A grant adds the slices it
+ * names, with the project's shared values, or adds write to ones it reads; it
+ * changes no key. A revoke takes them away, and the shared values with the
+ * project's last grant, replacing the keys of what it loses; with --write it
+ * takes away write only, and the records it signed there are signed again.
+ */
+async function regrant(sub: "grant" | "revoke", args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
+  const write = args.includes("--write");
+  const unknown = args.find((a) => a.startsWith("-") && a !== "--write");
+  const [name, ...values] = args.filter((a) => !a.startsWith("-"));
+  if (unknown || name === undefined || values.length === 0) {
+    if (unknown) fail(`Unknown option ${unknown}.`);
+    fail(`Usage: ${cliName()} machine ${sub} <name> <project:env>… [--write]`);
+    return 2;
+  }
+  return withOwner(deps, open, `change ${name}'s access`, async (sync) => {
+    const grants = parseGrants(values, sync.vault, write ? "write" : "read");
+    if ("error" in grants) {
+      fail(grants.error);
+      return 2;
+    }
+    const m = await machineNamed(sync, name);
+    if (!m) return 1;
+    const before = entryFor(sync, m.id);
+    // Slices by name, created when a grant names one that has no values yet (plan decision 7).
+    const ids = new Map<string, string>();
+    if (sub === "grant") for (const g of grantedSliceNames(grants)) ids.set(g.name, (await ensureSlice(sync, g.name)).id);
+    const idOf = (sliceName: string) => ids.get(sliceName) ?? sync.config.v2!.slices.find((s) => s.name === sliceName)?.id;
+    const nextGrants = (entry: AccessEntry): AccessEntry["grants"] => {
+      const out = new Map((entry.grants ?? []).map((g) => [g.slice, g.access]));
+      if (sub === "grant") {
+        for (const g of grantedSliceNames(grants)) {
+          const id = idOf(g.name)!;
+          out.set(id, out.get(id) === "write" || g.access === "write" ? "write" : "read");
+        }
+      } else {
+        for (const g of grants) {
+          const id = idOf(sliceName(g.scope, g.environment));
+          if (id === undefined || !out.has(id)) continue;
+          if (write) out.set(id, "read");
+          else out.delete(id);
+        }
+        if (!write) {
+          // A project's shared values go with its last grant.
+          const where = (id: string) => parseSliceName(sync.config.v2!.slices.find((s) => s.id === id)?.name ?? "");
+          for (const id of [...out.keys()]) {
+            const shared = where(id);
+            if (!shared || shared.environment !== "") continue;
+            const kept = [...out.keys()].some((other) => {
+              const w = where(other);
+              return w !== null && w.scope === shared.scope && w.environment !== "";
+            });
+            if (!kept) out.delete(id);
+          }
+        }
+      }
+      return [...out].map(([slice, access]) => ({ slice, access }));
+    };
+    const changed = JSON.stringify(nextGrants(before)) !== JSON.stringify(before.grants ?? []);
+    if (!changed) {
+      info(sub === "grant" ? `${m.name} already has that.` : `${m.name} has none of that to take away.`);
+      return 0;
+    }
+    const lostNames = sliceNamesOf(sync, before).filter((n) => {
+      const id = idOf(n);
+      return !nextGrants(before)!.some((g) => g.slice === id);
+    });
+    const keys = keysInSlices(sync.vault, lostNames);
+    const report = emptyReport();
+    const result = await changeMachines(
+      sync,
+      { devices: (list) => list.devices.map((d) => (d.id === m.id ? { ...d, grants: nextGrants(d) } : d)), remove: [] },
+      report,
+    );
+    const after = ownGrants(sync.config, entryFor(sync, m.id));
+    ok(`${m.name} now has ${after.length === 0 ? "no grants" : after.map(grantLabel).join(", ")}.`);
+    if (result.rotated.length > 0) info(`Replaced the keys of ${result.rotated.join(", ")}, so ${m.name} can't read what's set there from now on.`);
+    if (result.resigned > 0) info(`Signed ${plural(result.resigned, "value")} ${m.name} wrote again, so your devices keep accepting ${result.resigned === 1 ? "it" : "them"}.`);
+    const advice = rotateAdvice(m.name, keys);
+    if (advice) info(advice);
+    return 0;
+  });
+}
+
+/** `machine extend <name> --expires <when|never>`: a new end time, with no new key. */
+async function extend(args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
+  let expires: string | undefined;
+  const names: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--expires") expires = args[++i];
+    else if (arg.startsWith("--expires=")) expires = arg.slice("--expires=".length);
+    else if (arg.startsWith("-")) names.push("");
+    else names.push(arg);
+  }
+  if (names.length !== 1 || names[0] === "" || expires === undefined) {
+    fail(`Usage: ${cliName()} machine extend <name> --expires <8h|7d|2027-01-31|never>`);
+    return 2;
+  }
+  const now = (deps.now ?? Date.now)();
+  let expiresAt: number | null = null;
+  if (expires !== "never") {
+    const parsed = parseExpiry(expires, now);
+    if (typeof parsed !== "number") {
+      fail(`${parsed.error} To take the end time away, use --expires never.`);
+      return 2;
+    }
+    expiresAt = parsed;
+  }
+  const name = names[0]!;
+  return withOwner(deps, open, `change ${name}'s end time`, async (sync) => {
+    const m = await machineNamed(sync, name);
+    if (!m) return 1;
+    await changeMachines(
+      sync,
+      {
+        devices: (list) =>
+          list.devices.map((d) => {
+            if (d.id !== m.id) return d;
+            const { expiresAt: _old, ...rest } = d;
+            void _old;
+            return expiresAt === null ? rest : { ...rest, expiresAt };
+          }),
+        remove: [],
+      },
+      emptyReport(),
+    );
+    ok(expiresAt === null ? `${m.name} has no end time now.` : `${m.name}'s access ends ${new Date(expiresAt).toLocaleString()}.`);
+    return 0;
+  });
+}
+
+/**
+ * `machine remove <name>` (spec §8.5): out of the list, and new keys for every
+ * slice it could read. A machine still waiting to join is forgotten, and its
+ * pairing slot closed.
+ */
+async function remove(args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
+  if (args.length !== 1 || args[0]!.startsWith("-")) {
+    fail(`Usage: ${cliName()} machine remove <name>`);
+    return 2;
+  }
+  const name = args[0]!;
+  return withOwner(deps, open, `remove ${name}`, async (sync) => {
+    const waiting = pendingJoins(sync.vault, sync.dataKey);
+    const pending = waiting.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (pending) {
+      await sync.client.closePairing(pending.pairingId).catch(() => undefined);
+      savePendingJoins(sync.vault, sync.dataKey, waiting.filter((p) => p !== pending));
+      ok(`Forgot ${pending.name}, which hadn't joined: its line no longer works.`);
+      return 0;
+    }
+    const m = await machineNamed(sync, name);
+    if (!m) return 1;
+    const keys = keysInSlices(sync.vault, sliceNamesOf(sync, entryFor(sync, m.id)));
+    const result = await changeMachines(sync, { devices: (list) => list.devices, remove: [m.id] }, emptyReport());
+    ok(`Removed ${m.name}.${result.rotated.length > 0 ? ` The keys of ${result.rotated.join(", ")} were replaced, so it can't read what's set from now on.` : ""}`);
+    const advice = rotateAdvice(m.name, keys);
+    if (advice) info(advice);
+    return 0;
+  });
+}
+
+function entryFor(sync: SyncContext, id: string): AccessEntry {
+  const entry = trustedList(sync).list.devices.find((d) => d.id === id);
+  if (!entry) throw new Error("That machine is no longer in this vault.");
+  return entry;
 }

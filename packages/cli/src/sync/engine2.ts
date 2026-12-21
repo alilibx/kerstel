@@ -190,7 +190,7 @@ export async function refreshAccessList(ctx: SyncContext): Promise<void> {
  * The directory key and every slice key sealed to this device, each checked
  * to be signed by an owner this device trusts. Returns true when a slice this
  * device held has a new epoch (another device rotated): its record IDs
- * changed, so a full pull follows. Keys never go back to an older epoch, and
+ * changed, so a full pull follows. So does a slice a machine is newly granted. Keys never go back to an older epoch, and
  * a slice the server leaves out keeps the key this device holds.
  */
 export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
@@ -229,7 +229,9 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
       slices.push(held);
       continue;
     }
-    if (held) rotated = true;
+    // A new epoch changes every record ID. A machine granted a slice it didn't
+    // read is also behind: its cursor is past the slice's older records.
+    if (held || machine) rotated = true;
     const context = { vaultId, deviceId, sliceId: s.id, epoch: s.epoch };
     const key = openSliceKey(openSignedSeal(s.sealedKey, "slice-key", context, signPubOf).sealed, ctx.config.keys.enc, context);
     const name = openSliceName(key, { vaultId, sliceId: s.id, epoch: s.epoch }, s.sealedName);
@@ -248,8 +250,25 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
     if (names.has(slice.name)) throw new Error(`The vault has two slices for ${slice.name}. The server may be misbehaving.`);
     names.add(slice.name);
   }
+  const dropped = v2.slices.filter((held) => !slices.some((s) => s.id === held.id)).map((held) => held.name);
   v2.slices = slices;
+  if (machine && dropped.length > 0) dropRevoked(ctx, dropped);
   return rotated;
+}
+
+/**
+ * On a machine: the values of slices it was granted and no longer is,
+ * deleted here without a trace to push (spec §8.5). A courtesy, as a machine
+ * that ignores it keeps what it already read: the keys at the provider are
+ * what to rotate.
+ */
+function dropRevoked(ctx: SyncContext, names: string[]): void {
+  const gone = new Set(names);
+  for (const row of ctx.vault.sync.rows()) {
+    const ref = refOf(row);
+    if (!gone.has(sliceName(ref.scope, ref.environment))) continue;
+    ctx.vault.sync.applyRemote(row, null, 0, row.change, row.counter);
+  }
 }
 
 // ---- Reading records ------------------------------------------------------------------
@@ -259,6 +278,8 @@ interface ReadRecord {
   value: string | null;
   counter: number;
   payload: PayloadV2;
+  /** The device that signed the record. */
+  signer: string;
   /** Another value under a write counter this device already holds a value for: a conflict, never applied. */
   diverged?: boolean;
 }
@@ -332,7 +353,7 @@ function readRecord(ctx: SyncContext, record: RecordOut, refused: string[], note
   const diverged =
     row !== null && row.counter > 0 && p.counter === row.counter && !row.dirty && !row.conflict &&
     ctx.vault.getSecret(secretOf(ref), ref.environment) !== value;
-  return { ref, value, counter: p.counter, payload: p, ...(diverged ? { diverged } : {}) };
+  return { ref, value, counter: p.counter, payload: p, signer: opened.signer, ...(diverged ? { diverged } : {}) };
 }
 
 // ---- Conflicts ------------------------------------------------------------------------
@@ -1027,6 +1048,192 @@ async function rotateOnce2(ctx: SyncContext, removeDevices: string[], report: Sy
     writeSync(ctx.vault, ctx.dataKey, ctx.config);
   });
   applyEnvironmentList(ctx, environments, localEnvironments, report);
+}
+
+// ---- Machines: changing access ---------------------------------------------------------
+
+/** A change to machines' access: the next list's devices, made from the current list, and the machines to remove. */
+export interface MachineChange {
+  devices: (current: AccessList) => AccessEntry[];
+  remove: string[];
+}
+
+export interface MachineChangeResult {
+  /** The slices whose keys were replaced, by name. */
+  rotated: string[];
+  /** Records a machine signed that this device signed again, because that machine may no longer write them. */
+  resigned: number;
+}
+
+/**
+ * Changes machines' access (spec §8.5, plan decisions 1 and 2). When no
+ * device loses read access to a slice, only the list changes: new grants
+ * get their slice keys, and records a machine may no longer write are
+ * signed again here. Otherwise every slice some device loses gets a new key,
+ * sealed to the devices that keep it, and every record in it is encrypted
+ * again and signed here. Retried when another device moved the vault meanwhile.
+ */
+export async function changeMachines(ctx: SyncContext, change: MachineChange, report: SyncReport): Promise<MachineChangeResult> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await changeMachinesOnce(ctx, change, report);
+    } catch (error) {
+      const moved = error instanceof SyncHttpError && (error.code === "vault_moved" || error.code === "epoch_mismatch");
+      if (!moved || attempt >= ATTEMPTS) throw error;
+    }
+  }
+}
+
+async function changeMachinesOnce(ctx: SyncContext, change: MachineChange, report: SyncReport): Promise<MachineChangeResult> {
+  await refreshTrust(ctx);
+  await pull2(ctx, report);
+  const v2 = state(ctx);
+  const { vaultId, deviceId } = ctx.config;
+  const current = trustedList(ctx);
+  for (const id of change.remove) {
+    if (entryOf(current.list, id)?.role !== "machine") throw new Error("That machine is no longer in this vault.");
+  }
+  const devices = change.devices(current.list).filter((d) => !change.remove.includes(d.id));
+  for (const d of devices) {
+    const before = entryOf(current.list, d.id);
+    if (!before || before.role !== d.role || (d.role === "owner" && JSON.stringify(before) !== JSON.stringify(d))) {
+      throw new Error("Only a machine's access changes here.");
+    }
+    if ((d.grants ?? []).some((g) => !v2.slices.some((s) => s.id === g.slice))) throw new Error("A grant names a slice this device holds no key for.");
+  }
+  const next: AccessList = { v: 1, version: current.list.version + 1, prev: current.hash, vaultId, devices };
+  const signed = signAccessList(next, deviceId, ctx.config.keys.sign);
+  const signer = signerOf(ctx);
+  const lost = v2.slices.filter((s) => readersOf(current.list, s.id).some((d) => !readersOf(next, s.id).includes(d)));
+
+  if (lost.length === 0 && change.remove.length === 0) {
+    // Only the list changes. A machine that now reads a slice gets its key.
+    const sliceKeys: Record<string, Record<string, string>> = {};
+    for (const d of devices) {
+      if (d.role !== "machine") continue;
+      for (const slice of v2.slices) {
+        if (readersOf(current.list, slice.id).includes(d.id) || !readersOf(next, slice.id).includes(d.id)) continue;
+        (sliceKeys[d.id] ??= {})[slice.id] = sealSliceKeyFor(slice.key, vaultId, slice, d, signer);
+      }
+    }
+    // A record signed by a machine that may no longer write its slice is
+    // signed again here, or every device would refuse it (spec §7.2 rule 2).
+    const writes = (list: AccessList, id: string) =>
+      new Set((entryOf(list, id)?.grants ?? []).filter((g) => g.access === "write").map((g) => g.slice));
+    const lostWrite = new Map<string, Set<string>>();
+    for (const d of devices) {
+      if (d.role !== "machine") continue;
+      const now = writes(next, d.id);
+      const gone = [...writes(current.list, d.id)].filter((slice) => !now.has(slice));
+      if (gone.length > 0) lostWrite.set(d.id, new Set(gone));
+    }
+    const records: { id: string; baseRev: number; slice: string; sliceEpoch: number; blob: string; gone: boolean }[] = [];
+    if (lostWrite.size > 0) {
+      for (const { record, read } of await serverRecords(ctx)) {
+        const slices = lostWrite.get(read.signer);
+        if (!slices?.has(record.slice!)) continue;
+        const slice = v2.slices.find((s) => s.id === record.slice)!;
+        const context = { vaultId, sliceId: slice.id, sliceEpoch: slice.epoch, recordId: record.id };
+        records.push({ id: record.id, baseRev: record.rev, slice: slice.id, sliceEpoch: slice.epoch, blob: sealRecord(slice.key, read.payload, context, signer), gone: read.payload.deleted });
+      }
+    }
+    await ctx.client.changeAccess({ accessList: signed, baseRevision: ctx.config.head, sliceKeys, records });
+    v2.accessList = signed;
+    rememberVersion(v2, current.list, deviceId, next);
+    persist(ctx);
+    // The records signed again have new revisions: take them as this device's own.
+    if (records.length > 0) await pull2(ctx, report);
+    return { rotated: [], resigned: records.length };
+  }
+
+  // Some device loses a slice: new keys for exactly those slices.
+  if (ctx.vault.sync.rows().some((r) => r.conflict !== null)) {
+    throw new Error(`Settle the open sync conflicts first: run ${cliName()} sync.`);
+  }
+  const lostIds = new Set(lost.map((s) => s.id));
+  const live = new Map<string, { payload: PayloadV2; sliceId: string }>();
+  for (const { record, read } of await serverRecords(ctx)) {
+    if (!lostIds.has(record.slice!)) continue;
+    if (read.value === null) live.delete(record.id);
+    else live.set(record.id, { payload: read.payload, sliceId: record.slice! });
+  }
+  // Every value this device holds as the server's, in those slices, must be among them.
+  for (const row of ctx.vault.sync.rows()) {
+    if (row.baseRev === 0 || row.dirty || row.conflict) continue;
+    const ref = refOf(row);
+    const slice = v2.slices.find((s) => s.name === sliceName(ref.scope, ref.environment));
+    if (!slice || !lostIds.has(slice.id) || ctx.vault.getSecret(secretOf(ref), ref.environment) === null) continue;
+    const id = currentId(ctx, ref);
+    if (id === null || !live.has(id)) {
+      throw new Error(`The server no longer holds ${ref.scope}/${ref.key}${ref.environment ? ` in ${ref.environment}` : ""}, and replacing the keys would drop it. Nothing was changed.`);
+    }
+  }
+  const fresh: SliceState[] = lost.map((s) => ({ ...s, epoch: s.epoch + 1, key: generateKey() }));
+  const records: { id: string; slice: string; blob: string; ref: ValueRef }[] = [];
+  for (const { payload, sliceId } of live.values()) {
+    const slice = fresh.find((s) => s.id === sliceId)!;
+    const id = recordIdV2(slice.key, payload.scope, payload.key, payload.env);
+    const blob = sealRecord(slice.key, payload, { vaultId, sliceId, sliceEpoch: slice.epoch, recordId: id }, signer);
+    records.push({ id, slice: sliceId, blob, ref: { scope: payload.scope, key: payload.key, environment: payload.env } });
+  }
+  const result = await ctx.client.rotateSlices({
+    accessList: signed,
+    baseRevision: ctx.config.head,
+    removeDevices: change.remove,
+    slices: fresh.map((s) => ({
+      id: s.id,
+      epoch: s.epoch,
+      sealedName: sealSliceName(s.key, { vaultId, sliceId: s.id, epoch: s.epoch }, s.name),
+      sealedKeys: Object.fromEntries(readersOf(next, s.id).map((id) => [id, sealSliceKeyFor(s.key, vaultId, s, entryOf(next, id)!, signer)])),
+    })),
+    records: records.map(({ id, slice, blob }) => ({ id, slice, blob })),
+  });
+  const first = result.head - records.length;
+  const revs = new Map(records.map((r, i) => [idOf(r.ref), first + 1 + i]));
+  ctx.vault.transaction(() => {
+    for (const row of ctx.vault.sync.rows()) {
+      const ref = refOf(row);
+      const slice = fresh.find((s) => s.name === sliceName(ref.scope, ref.environment));
+      if (slice) ctx.vault.sync.rebase(row, revs.get(idOf(ref)) ?? 0);
+    }
+    v2.slices = v2.slices.map((s) => fresh.find((f) => f.id === s.id) ?? s);
+    v2.accessList = signed;
+    rememberVersion(v2, current.list, deviceId, next);
+    for (const id of change.remove) delete v2.signers[id];
+    ctx.config.head = result.head;
+    writeSync(ctx.vault, ctx.dataKey, ctx.config);
+    saveHead(ctx.vault, result.head);
+  });
+  return { rotated: lost.map((s) => s.name).sort(), resigned: 0 };
+}
+
+/**
+ * Every record on the server, read and checked as a pull reads them, from a
+ * pull at this device's head: one this device can't read or check stops the
+ * change, which would otherwise drop it or leave it unsigned.
+ */
+async function serverRecords(ctx: SyncContext): Promise<{ record: RecordOut; read: ReadRecord }[]> {
+  const out: { record: RecordOut; read: ReadRecord }[] = [];
+  const refused: string[] = [];
+  let since = 0;
+  let base: number | null = null;
+  for (;;) {
+    const page = await ctx.client.pull(since, true);
+    if (page.epoch !== ctx.config.epoch) throw new SyncHttpError(409, "epoch_mismatch", "Another device replaced the keys meanwhile.");
+    if (base === null) {
+      base = page.head;
+      if (base !== ctx.config.head) throw new SyncHttpError(409, "vault_moved", "Another device pushed meanwhile.");
+    }
+    for (const record of page.records) {
+      if (record.blob === null) throw new Error("This device can't read every record on the server (a record with no content). Nothing was changed.");
+      const read = readRecord(ctx, record, refused);
+      if (!read) throw new Error(`This device can't read or check every record on the server (${refused[0] ?? "a slice it holds no key for"}). Nothing was changed.`);
+      out.push({ record, read });
+    }
+    since = page.records.at(-1)?.rev ?? since;
+    if (!page.more) break;
+  }
+  return out;
 }
 
 /**
