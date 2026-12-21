@@ -158,7 +158,11 @@ pub fn settings_set(app: AppHandle, store: tauri::State<'_, Store>, changes: Val
         let next = was.merged(&changes);
         crate::quick::change(&app, &was.quick_shortcut, &next.quick_shortcut)?;
         if let Some(path) = store.path.lock().unwrap().as_deref() {
-            write(path, &next).map_err(|e| format!("Couldn't save settings: {e}"))?;
+            if let Err(e) = write(path, &next) {
+                // Unsaved, so the shortcut that works is still the one Settings shows.
+                let _ = crate::quick::change(&app, &next.quick_shortcut, &was.quick_shortcut);
+                return Err(format!("Couldn't save settings: {e}"));
+            }
         }
         current.0 = Some(next.clone());
         current.1 += 1;

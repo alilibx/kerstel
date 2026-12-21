@@ -49,6 +49,20 @@ pub struct Session {
     /// While quitting: the windows still sending their last changes.
     flushing: Mutex<HashSet<String>>,
     flushed: Condvar,
+    /// The last ordinary window to close while the quick terminal stays open:
+    /// kept to reopen, until another ordinary window opens and takes its place.
+    fallback: Mutex<Option<String>>,
+}
+
+/// A window `label` is about to be kept: if it is a new one and a closed window
+/// was being kept in its place, that closed window is forgotten.
+fn replace_fallback<T>(open: &mut HashMap<String, T>, fallback: &mut Option<String>, label: &str) {
+    if open.contains_key(label) || fallback.as_deref() == Some(label) {
+        return;
+    }
+    if let Some(closed) = fallback.take() {
+        open.remove(&closed);
+    }
 }
 
 /// True when saved tabs hold at least one tab.
@@ -103,6 +117,7 @@ impl Session {
         }
         let at = Place::of(window);
         let mut open = self.open.lock().unwrap();
+        replace_fallback(&mut open, &mut self.fallback.lock().unwrap(), window.label());
         let next = &self.next;
         let entry = open.entry(window.label().to_string()).or_insert_with(|| {
             (next.fetch_add(1, Ordering::Relaxed), Saved { x: None, y: None, width: 0.0, height: 0.0, maximized: false, tabs: Value::Null })
@@ -152,8 +167,18 @@ impl Session {
         }
         // The quick terminal, even hidden, isn't a window you left open.
         let others = app.webview_windows().keys().any(|l| l != label && l != crate::quick::LABEL);
-        if others && !self.quitting.load(Ordering::SeqCst) {
-            self.open.lock().unwrap().remove(label);
+        if !self.quitting.load(Ordering::SeqCst) {
+            let mut open = self.open.lock().unwrap();
+            let mut fallback = self.fallback.lock().unwrap();
+            if others {
+                open.remove(label);
+                if fallback.as_deref() == Some(label) {
+                    *fallback = None;
+                }
+            } else {
+                // The last one: kept to reopen, unless another window opens after it.
+                *fallback = Some(label.to_string());
+            }
         }
         self.save();
     }
@@ -321,6 +346,22 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(read(&path), None, "a broken file is ignored");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_closed_last_window_is_kept_only_until_another_opens() {
+        let mut open: HashMap<String, u8> = HashMap::from([("main".into(), 0)]);
+        let mut fallback = Some("main".to_string());
+        replace_fallback(&mut open, &mut fallback, "main");
+        assert!(open.contains_key("main"), "its own last changes don't forget it");
+        replace_fallback(&mut open, &mut fallback, "w-2");
+        assert!(!open.contains_key("main"), "a new window takes its place");
+        assert_eq!(fallback, None);
+
+        let mut open: HashMap<String, u8> = HashMap::from([("main".into(), 0), ("w-2".into(), 1)]);
+        let mut fallback = None;
+        replace_fallback(&mut open, &mut fallback, "w-3");
+        assert_eq!(open.len(), 2, "with nothing kept in place, nothing is forgotten");
     }
 
     #[test]
