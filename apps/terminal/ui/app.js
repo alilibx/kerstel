@@ -1072,9 +1072,15 @@
   // paths, so it never lights a pane.
   let dropOn = null; // the pane lit while files are dragged over it
   function paneAt(position) {
+    // By each pane's own box, not what is drawn on top: the palette's backdrop
+    // covers every pane while it is open.
     const ratio = window.devicePixelRatio || 1;
-    const el = document.elementFromPoint(position.x / ratio, position.y / ratio);
-    return el && tabs.active?.layout.panes().find((p) => p.el.contains(el)) || null;
+    const x = position.x / ratio, y = position.y / ratio;
+    return tabs.active?.layout.panes().find((p) => {
+      if (!p.visible) return false;
+      const r = p.el.getBoundingClientRect();
+      return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    }) ?? null;
   }
   function lightDrop(pane) {
     if (dropOn === pane) return;
@@ -1093,6 +1099,7 @@
     const pane = paneAt(e.position) ?? active();
     if (!pane) return;
     const { text, skipped } = KTDrop.typed(e.paths);
+    if (!pal.hidden) closePalette(); // or its next Enter would go to the shell
     if (pane !== active()) goToPane(pane);
     if (text) pane.paste(text);
     pane.focus();
