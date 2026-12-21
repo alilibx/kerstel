@@ -1,7 +1,9 @@
 import { openContext } from "../context";
 import { machineRefusesCommand } from "../sync/machine";
 import { currentDir } from "../current-dir";
-import { DEFAULT_ENVIRONMENT, describeSource, environmentFor, environmentNameProblem } from "../environment";
+import { DEFAULT_ENVIRONMENT, describeSource, environmentFor, environmentNameProblem, isMachineVault } from "../environment";
+import { detectProject } from "../init/detect";
+import { deriveScope } from "../init/project-name";
 import { createBackup } from "../init/backup";
 import { bold, dim, fail, info, ok } from "../output";
 import { cliName } from "../ui/cli-name";
@@ -232,7 +234,26 @@ async function useEnvironment(args: string[]): Promise<number> {
   }
   const ctx = await openContext();
   try {
-    const checkout = ctx.vault.checkoutFor(canonicalRoot(cwd));
+    let checkout = ctx.vault.checkoutFor(canonicalRoot(cwd));
+    if (!checkout && isMachineVault(ctx.vault) && !reset) {
+      // A machine can't run init, which imports values: env use is how a
+      // checkout there picks its environment, so it registers this folder.
+      const root = canonicalRoot(cwd);
+      let scope: string;
+      try {
+        scope = deriveScope({ packageName: detectProject(root).packageName, rootPath: root }).scope;
+      } catch (error) {
+        void error;
+        fail("Kerstel can't name a project after this folder. Run it from the project's own folder.");
+        return 1;
+      }
+      if (!ctx.vault.listEnvironments().includes(names[0]!)) {
+        fail(`This machine has no ${names[0]} environment. It has: ${ctx.vault.listEnvironments().join(", ")}.`);
+        return 1;
+      }
+      ctx.vault.registerProject(scope, root, detectProject(root).packageName);
+      checkout = ctx.vault.checkoutFor(root);
+    }
     if (!checkout) {
       fail(`This folder isn't inside a project Kerstel knows. Run ${cliName()} init in the project first.`);
       return 1;

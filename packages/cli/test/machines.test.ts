@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../../server/src/app";
 import { openDatabase } from "../../server/src/db";
+import { envCommand } from "../src/commands/env";
 import { machineCommand } from "../src/commands/machine";
 import { clientFor, syncCommand } from "../src/commands/sync";
 import type { CliContext } from "../src/context";
@@ -49,6 +50,7 @@ function device() {
   const open = (): Vault => openVault(key, file);
   return {
     key,
+    home,
     context: async () => ({ vault: open(), dataKey: key }) as unknown as CliContext,
     with<T>(use: (vault: Vault) => T): T {
       const v = open();
@@ -260,6 +262,78 @@ describe("adding and joining", () => {
     expect(after.code).not.toBe(0);
     a.with((v) => v.setSecret(DB, "postgres://prod-3", "prod"));
     expect((await sync(a, s)).code).toBe(0);
+  });
+});
+
+describe("review fixes", () => {
+  test("sync devices marks a machine added a moment ago, before any other command refreshed the list", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod"])).codes).toEqual([0, 0]);
+    const log = captureLog();
+    try {
+      expect(await syncCommand(["devices", "--json"], deps(s, a))).toBe(0);
+    } finally {
+      log.restore();
+    }
+    const rows = JSON.parse(log.text().split("\n").find((l) => l.startsWith("[{"))!) as { name: string; role: string }[];
+    expect(rows.map((r) => [r.name, r.role]).sort()).toEqual([
+      ["laptop", "owner"],
+      ["prod-1", "machine"],
+    ]);
+  });
+
+  test("machine ls --json on a machine prints its own grants as JSON", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["prod-1", "--grant", "app:prod", "--expires", "7d"])).codes).toEqual([0, 0]);
+    const log = captureLog();
+    try {
+      expect(await machineCommand(["ls", "--json"], deps(s, m))).toBe(0);
+    } finally {
+      log.restore();
+    }
+    const rows = JSON.parse(log.text().trim());
+    expect(rows).toEqual([
+      {
+        name: null,
+        grants: [{ project: "app", environment: "prod", access: "read" }],
+        expiresAt: expect.any(Number),
+        noReveal: false,
+        lastSeen: null,
+        version: null,
+        joined: true,
+        thisMachine: true,
+      },
+    ]);
+  });
+
+  test("on a machine with two environments, env use registers the folder and saves its choice", async () => {
+    const s = server();
+    const a = await owner(s);
+    const m = device();
+    expect((await addMachine(a, m, s, ["ci", "--grant", "app:prod,app:dev"])).codes).toEqual([0, 0]);
+    expect(m.with((v) => environmentFor(v, { cwd: null, env: {} }))).toMatchObject({ ok: false });
+    // envCommand opens the vault the way the CLI does: this machine's home, its key in the file backend.
+    process.env.KERSTEL_HOME = m.home;
+    writeFileSync(join(m.home, "vault.key"), m.key.toString("base64"), { mode: 0o600 });
+    const project = mkdtempSync(join(m.home, "checkout-"));
+    writeFileSync(join(project, "package.json"), JSON.stringify({ name: "app" }));
+    const cwd = process.cwd();
+    const log = captureLog();
+    try {
+      process.chdir(project);
+      expect(await envCommand(["use", "staging"])).toBe(1);
+      expect(await envCommand(["use", "dev"])).toBe(0);
+    } finally {
+      process.chdir(cwd);
+      log.restore();
+    }
+    expect(log.text()).toContain("This machine has no staging environment. It has: dev, prod.");
+    expect(m.with((v) => environmentFor(v, { cwd: project, env: {} }))).toMatchObject({ ok: true, environment: "dev" });
+    expect(m.with((v) => v.listProjects().map((p) => p.name))).toEqual(["app"]);
   });
 });
 

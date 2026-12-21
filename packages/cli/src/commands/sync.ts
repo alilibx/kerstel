@@ -950,6 +950,9 @@ async function devices(args: string[], deps: SyncDeps, open: () => Promise<CliCo
     }
     let list;
     try {
+      // The newest access list first: a machine added since this device last
+      // synced is in it, and its role comes from it, never from the server.
+      if (sync.config.v2) await refreshTrust(sync);
       list = (await sync.client.devices()).devices;
     } catch (error) {
       fail(`Could not list devices: ${explain(error)}`);

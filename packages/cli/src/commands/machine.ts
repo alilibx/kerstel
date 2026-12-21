@@ -314,9 +314,26 @@ async function list(args: string[], deps: SyncDeps, open: () => Promise<CliConte
   const ctx = await open();
   try {
     const self = contextFor(ctx, deps);
-    if (self && machineSelf(self)) {
-      // On a machine: what it can read, from what it trusts here.
-      for (const line of machineSummary(self)) console.log(line);
+    const me = self ? machineSelf(self) : null;
+    if (self && me) {
+      // On a machine: what it can read, from what it trusts here. Its name is
+      // sealed with the directory key, which only your own devices hold.
+      if (json) {
+        console.log(
+          JSON.stringify([
+            {
+              name: null,
+              grants: ownGrants(self.config, me).map((g) => ({ project: g.scope, environment: g.environment, access: g.access })),
+              expiresAt: me.expiresAt ?? null,
+              noReveal: me.noReveal === true,
+              lastSeen: null,
+              version: null,
+              joined: true,
+              thisMachine: true,
+            },
+          ]),
+        );
+      } else for (const line of machineSummary(self)) console.log(line);
       return 0;
     }
     const sync = ownerSync(ctx, deps);
