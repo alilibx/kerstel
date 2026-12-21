@@ -4,6 +4,10 @@ All notable changes to Kerstel are listed here. Versions follow [Semantic Versio
 
 ## 0.7.1 (unreleased)
 
+### Added
+
+- `kerstel-server` is ready for machines, which a coming release adds to Kerstel: servers, CI runners and agent sandboxes that get only the projects and environments you grant them. Your devices can give a machine more access or a new end time without new keys, and replace the keys of only the projects and environments a machine loses. The server refuses a machine whose end time has passed, and only your own devices can list a vault's devices. Update your server before you add a machine.
+
 ## 0.7.0 (2026-12-21)
 
 ### Added

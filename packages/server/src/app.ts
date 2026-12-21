@@ -69,6 +69,8 @@ const ROUTES = new Set([
   "GET vaults/:id/pairings/:id",
   "DELETE vaults/:id/pairings/:id",
   "POST vaults/:id/slices",
+  "POST vaults/:id/access-lists",
+  "POST vaults/:id/slice-epochs",
   "GET vaults/:id/access-lists",
   "GET vaults/:id/directory",
   "PUT vaults/:id/directory",
@@ -237,8 +239,13 @@ export function createApp(options: AppOptions): App {
       row.id,
     );
     // Plan decision 4: a client that can't read format 2 is told why, rather than failing to open every record.
-    if (facts.format < 2 && getVault(vaultId)?.format === 2) {
+    const format = getVault(vaultId)?.format;
+    if (facts.format < 2 && format === 2) {
       fail(409, "format_upgraded", "This vault now uses a newer sync format. Update Kerstel on this device, then sync again.");
+    }
+    // After `last_seen` is kept, so `machine ls` shows a machine still trying.
+    if (format === 2 && f2.expired(vaultId, row.id)) {
+      fail(403, "machine_expired", "This machine's access has ended. To go on, extend it from one of your devices: kerstel machine extend.");
     }
     return { ...row, kerstel_version: facts.version, sync_format: facts.format };
   }
@@ -642,13 +649,19 @@ export function createApp(options: AppOptions): App {
       }
       if (parts.length === 3 && c === "keys" && method === "GET") return keys(caller);
       if (parts.length === 3 && c === "devices") {
-        if (method === "GET") return json(200, { devices: listDevices(b).map(deviceOut) });
+        if (method === "GET") {
+          // Format 2: a machine needn't know who else is in the vault (machines plan decision 4).
+          ownerOnly(caller);
+          return json(200, { devices: listDevices(b).map(deviceOut) });
+        }
         if (method === "POST") return addDevice(caller, parse());
       }
       if (parts.length === 4 && c === "devices" && isId(d) && method === "DELETE") return removeSelf(caller, d, parse);
       if (requireVault(b).format === 2) {
         if (parts.length === 3 && c === "slices" && method === "POST") return f2.createSlices(caller, parse());
         if (parts.length === 3 && c === "access-lists" && method === "GET") return f2.accessLists(caller, url);
+        if (parts.length === 3 && c === "access-lists" && method === "POST") return f2.changeAccess(caller, parse());
+        if (parts.length === 3 && c === "slice-epochs" && method === "POST") return f2.rotateSlices(caller, parse());
         if (parts.length === 3 && c === "directory") {
           if (method === "GET") return f2.readDirectory(caller);
           if (method === "PUT") return f2.writeDirectory(caller, parse());
