@@ -113,7 +113,7 @@ When a command that ran for at least the threshold (default 10 seconds, adjustab
 
 - **Where it shows.** When no Kerstel Terminal window is focused, it is a system notification, through `notify-rust`. On Linux that is the freedesktop notification service, with a default action, so clicking the body works. On macOS it uses `NSUserNotificationCenter`, which never shows a notification from the app in front. So when a Kerstel Terminal window is focused, but the command ran in another tab or window, the focused window shows it as a message at the bottom instead, which also stays quieter. Its **Show** goes to the pane, and so does "Show the command that finished" in the palette, for the keyboard. A pane hidden by another pane's zoom counts as out of sight.
 - **The name** is read the way the shell reads the line, so quotes, escapes, `$(…)` and backticks never split a word, and a line with an unclosed quote or bracket gives "A command". It is the first word that isn't a `VAR=value` setting, a wrapper (`sudo`, `env`, `time`, `nohup`, `exec`, …) or a set-up command (`cd`, `export`, `source`), without its folder. A word that doesn't look like a program's name, such as one with quotes or `$`, is never shown, and the notification says "A command".
-- **The threshold** is set with **Notify after long commands…** in the palette (10 seconds, 30 seconds, 1 minute, or never) until Settings (§9.1) takes it over.
+- **The threshold** is set in Settings (§9.1): 10 seconds, 30 seconds, 1 minute, or off.
 - `tauri-plugin-notification` was the plan, but on desktop it can't tell the app that a notification was clicked.
 
 ### 8.3 Reopen windows and tabs
@@ -124,7 +124,7 @@ On quit, and a few seconds after each change, the app writes `session.json` in i
 - **What is saved.** For each window: its position, its size, whether it is maximized, and its tabs. For each tab: its fixed name, which pane has the focus, and the layout tree with each pane's folder. Nothing else, and never a program's title.
 - **When.** The page sends its tabs a second after each change and on close. On ⌘Q the other windows send theirs first, so a change made just before quitting is kept. Rust keeps each window's place as it moves, and writes the file through a temporary file and a rename. A crash keeps the last write.
 - **Reopening.** The first window asks once. It takes the first saved window's place and tabs, and Rust opens the others. A reload gets nothing, so it never opens windows twice. A saved position with no screen under it any more is centred instead. A file that doesn't parse, or a tree that is too deep (8) or too big (32 panes in a tab, 50 tabs), is skipped rather than half-used.
-- **Off.** Until Settings (§9.1) exists, **Reopen windows and tabs…** in the palette turns it on and off.
+- **Off.** Settings (§9.1) turns it on and off. Turning it off forgets every window's saved tabs, so the next launch starts with one tab.
 
 ### 8.4 Drop a file to paste its path
 
@@ -148,10 +148,16 @@ Dropping files on a pane types their paths, quoted for the shell and separated b
 | Option key as Meta (macOS) | On. Turn it off to type characters such as `@` and `#` on non-US layouts |
 | Notify when a command takes longer than | 10s, 30s, 1 min, or Off |
 | Reopen windows and tabs | On |
-| Quick terminal shortcut | Off (§9.2) |
-| Key hints | Shown, as ⌘/ does today |
+| Quick terminal shortcut | Off (§9.2), added with the quick terminal |
+| Key hints | Shown, also toggled with ⌘/ |
 
 The light theme is a new palette that keeps the same calm look: a warm off-white background, a green cursor and the same accents, darkened to reach WCAG AA contrast.
+
+- **The sheet.** ⌘, (Ctrl+Shift+, on Linux), **Settings…** in the palette, or **Settings…** in the macOS app menu opens it. It lists one setting per row, lit like a palette item: ↑ and ↓ (or Tab) move between rows, ← and → change the one you're on, and the font row takes typing, saved on Enter or when you leave it. Esc, ⌘, again, or a click outside closes it. Option as Meta shows only on macOS.
+- **Every window.** A change applies at once, in every window: Rust saves `settings.json` (through a temporary file) and sends each window a `settings` event. ⌘+ ⌘− ⌘0 and ⌘/ change the same settings, so they too reach every window.
+- **Values.** Rust brings every value back into range, so a hand-edited file can't break a window: the text size goes from 9 to 28 in half points, the threshold is one of the four choices, and a font name is letters, digits, spaces and `-_.+` only, so it can't break out of the font list. A value of the wrong kind is ignored, and a broken file gives the defaults. A font that isn't installed falls back to JetBrains Mono.
+- **Appearance.** System follows the system as it switches between light and dark. Dark or Light also sets the window's own theme, for the title bar on macOS and the window frame on Linux.
+- **Moving over.** The first launch that finds no `settings.json` brings over what the browser storage kept (text size, key hints, threshold, reopening) and writes the file, even with nothing to bring. Earlier versions were always dark, so anyone who used one keeps Dark; a new install starts on System.
 
 ### 9.2 Quick terminal
 

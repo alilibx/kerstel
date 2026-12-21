@@ -16,13 +16,24 @@
     try { return JSON.parse(localStorage.getItem("kerstel-terminal") || "{}"); } catch { return {}; }
   };
   const prefs = readPrefs();
+  // As this page found them, before the Kerstel panel notes its first run: an
+  // earlier version's, to bring into settings.json (start, below).
+  const earlierPrefs = { ...prefs };
   const savePrefs = (changes) => {
     const stored = { ...readPrefs(), ...changes };
     Object.assign(prefs, stored);
     try { localStorage.setItem("kerstel-terminal", JSON.stringify(stored)); } catch {}
   };
-  const FONT_DEFAULT = 13.5;
-  let fontSize = prefs.fontSize || FONT_DEFAULT;
+  // ---------- settings ----------
+  // Rust keeps them in settings.json and sends every window a `settings` event
+  // when one changes, so all windows look and behave alike (applySettings).
+  let settings = { fontFamily: "", fontSize: KTSettings.SIZE_DEFAULT, appearance: "system", optionAsMeta: true, notifyAfter: 10, reopen: true, hints: true };
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+  const themeName = () => KTTheme.resolve(settings.appearance, systemDark.matches);
+  let shownTheme = themeName(); // what the panes show, to tell when the system switched
+  /** What a pane takes from the settings: its colours, font and Option key. */
+  const look = () => ({ colors: KTTheme.of(themeName()), fontFamily: KTSettings.fontStack(settings.fontFamily), optionAsMeta: settings.optionAsMeta });
+  document.documentElement.dataset.theme = themeName();
 
   // ---------- tabs ----------
   let home = "";
@@ -39,7 +50,8 @@
     return new KTPane.Pane({
       host,
       cwd,
-      fontSize,
+      fontSize: settings.fontSize,
+      look: look(),
       onChange: () => renderBar(),
       onFocus: (pane) => focusPane(pane),
       onFindResults,
@@ -562,7 +574,47 @@
   const modLabel = isMac ? "⌘" : "Ctrl⇧";
   document.querySelectorAll("kbd[data-mod]").forEach((k) => (k.textContent = modLabel + k.textContent));
   const hints = $("hints");
-  if (prefs.hideHints) hints.classList.add("off");
+
+  /** Makes this window match `next`, whichever window changed it. */
+  function applySettings(next) {
+    const old = settings;
+    settings = { ...settings, ...next };
+    const theme = themeName();
+    const themeChanged = theme !== shownTheme;
+    shownTheme = theme;
+    document.documentElement.dataset.theme = theme;
+    if (old.appearance !== settings.appearance) {
+      appWindow.setTheme(settings.appearance === "system" ? null : settings.appearance).catch(() => {});
+    }
+    const panes = everyPane();
+    if (old.fontSize !== settings.fontSize) for (const p of panes) p.setFontSize(settings.fontSize);
+    if (themeChanged || old.fontFamily !== settings.fontFamily || old.optionAsMeta !== settings.optionAsMeta) {
+      const l = look();
+      for (const p of panes) p.setLook(l);
+    }
+    if (hints.classList.contains("off") === settings.hints) {
+      hints.classList.toggle("off", !settings.hints);
+      for (const p of tabs.active?.layout.panes() ?? []) p.refit();
+    }
+    if (old.reopen !== settings.reopen) {
+      if (settings.reopen) saveNow();
+      else invoke("session_save", { tabs: null }).catch(() => {}); // forget this window's tabs
+    }
+    if (!sheet.hidden) renderSettings();
+  }
+  // Answers and events can cross: keep only what is newer than what this window has.
+  let settingsRevision = -1;
+  function takeSettings(update) {
+    if (!update || update.revision < settingsRevision) return;
+    settingsRevision = update.revision;
+    applySettings(update.settings);
+  }
+  /** Changes settings in every window. */
+  function changeSettings(changes) {
+    return invoke("settings_set", { changes }).then(takeSettings, (e) => toast(String(e), "bad"));
+  }
+  // Appearance "System" follows the system as it switches between light and dark.
+  systemDark.addEventListener("change", () => applySettings({}));
 
   function flash(name) {
     const el = hints.querySelector(`[data-hint="${name}"]`);
@@ -571,9 +623,9 @@
     setTimeout(() => el.classList.remove("down"), 180);
   }
   function zoom(delta) {
-    fontSize = delta === 0 ? FONT_DEFAULT : Math.min(28, Math.max(9, fontSize + delta));
-    savePrefs({ fontSize });
-    for (const p of everyPane()) p.setFontSize(fontSize);
+    const { SIZE_DEFAULT, SIZE_MIN, SIZE_MAX } = KTSettings;
+    const fontSize = delta === 0 ? SIZE_DEFAULT : Math.min(SIZE_MAX, Math.max(SIZE_MIN, settings.fontSize + delta));
+    changeSettings({ fontSize });
     flash("zoom");
   }
   function clearScreen() { active()?.clear(); flash("clear"); }
@@ -585,9 +637,7 @@
     try { const text = await invoke("clipboard_read"); if (text) active()?.paste(text); } catch {}
   }
   function toggleHints() {
-    hints.classList.toggle("off");
-    savePrefs({ hideHints: hints.classList.contains("off") });
-    for (const p of tabs.active?.layout.panes() ?? []) p.refit();
+    changeSettings({ hints: !settings.hints });
     flash("toggle");
   }
 
@@ -622,9 +672,8 @@
     moveTabLeft: () => moveTab(-1),
     moveTabRight: () => moveTab(1),
     quit, // macOS: Quit in the app's menu
-    notifyAfter: chooseNotifyAfter,
     showFinished: () => finished?.(),
-    reopen: chooseReopen,
+    settings: openSettings,
   };
   for (let n = 1; n <= 9; n++) ACTIONS["tab" + n] = () => activate(tabs.go(n));
   for (const side of ["left", "right", "up", "down"]) {
@@ -635,12 +684,12 @@
 
   // How each action's keys read, for the palette and tooltips.
   const CHORDS = isMac
-    ? { palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
+    ? { settings: "⌘,", palette: "⌘K", kerstel: "⌘J", clear: "⌘L", zoomIn: "⌘+", zoomOut: "⌘−", zoomReset: "⌘0", hints: "⌘/",
         newTab: "⌘T", newWindow: "⌘N", close: "⌘W", nextTab: "⌘⇧]", prevTab: "⌘⇧[",
         find: "⌘F", findNext: "⌘G", findPrev: "⌘⇧G", prevCommand: "⌘↑", nextCommand: "⌘↓", selectOutput: "⌘⇧A",
         splitRight: "⌘D", splitDown: "⌘⇧D", nextPane: "⌘]", prevPane: "⌘[", zoomPane: "⌘⇧↩",
         focusLeft: "⌘⌥←", focusRight: "⌘⌥→", focusUp: "⌘⌥↑", focusDown: "⌘⌥↓" }
-    : { palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
+    : { settings: "Ctrl⇧,", palette: "Ctrl⇧K", kerstel: "Ctrl⇧J", clear: "Ctrl⇧L", zoomIn: "Ctrl⇧+", zoomOut: "Ctrl⇧−", zoomReset: "Ctrl⇧0", hints: "Ctrl⇧/",
         newTab: "Ctrl⇧T", newWindow: "Ctrl⇧N", close: "Ctrl⇧W", nextTab: "Ctrl PgDn", prevTab: "Ctrl PgUp",
         find: "Ctrl⇧F", prevCommand: "Ctrl⇧↑", nextCommand: "Ctrl⇧↓", selectOutput: "Ctrl⇧A",
         splitRight: "Ctrl⇧O", splitDown: "Ctrl⇧E", nextPane: "Ctrl⇧]", prevPane: "Ctrl⇧[", zoomPane: "Ctrl⇧↩",
@@ -688,6 +737,7 @@
     if (!shifted && c === "BracketLeft") return "prevPane";
     if (!shifted && k === "ArrowUp") return "prevCommand";
     if (!shifted && k === "ArrowDown") return "nextCommand";
+    if (!shifted && c === "Comma") return "settings"; // by position: Shift turns it into < on Linux
     if (shifted) {
       if (k === "d") return "splitDown";
       if (k === "g") return "findPrev";
@@ -735,11 +785,11 @@
 
   // Keys typed outside a terminal (the tab strip, the Kerstel panel) still switch
   // and open tabs. Clearing, copying and pasting stay with the focused field.
-  const ANYWHERE = new Set(["palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "newWindow", "close", "nextTab", "prevTab",
+  const ANYWHERE = new Set(["settings", "palette", "kerstel", "zoomIn", "zoomOut", "zoomReset", "hints", "newTab", "newWindow", "close", "nextTab", "prevTab",
     "splitRight", "splitDown", "nextPane", "prevPane", "zoomPane", "find", "findNext", "findPrev",
     "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9"]);
   document.addEventListener("keydown", (e) => {
-    if (e.target.closest?.(".xterm") || e.target === palIn) return;
+    if (e.target.closest?.(".xterm") || e.target === palIn || e.target.closest?.("#settings")) return;
     const action = actionFor(e);
     if (!action || !ANYWHERE.has(action)) return;
     e.preventDefault();
@@ -761,9 +811,8 @@
     ["Rename tab…", "renameTab"], ["Move tab left", "moveTabLeft"], ["Move tab right", "moveTabRight"],
     ["Kerstel panel", "kerstel"], ["Kerstel: add a secret", null, () => window.KT.addSecret?.()],
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
-    ["Show or hide key hints", "hints"], ["Notify after long commands…", "notifyAfter"],
+    ["Show or hide key hints", "hints"], ["Settings…", "settings"],
     ["Show the command that finished", "showFinished", null, false, () => finished != null],
-    ["Reopen windows and tabs…", "reopen"],
   ];
   const COMMON = [
     ["List files", "ls -la"], ["Git status", "git status"], ["Git log", "git log --oneline -20"],
@@ -771,7 +820,6 @@
   ];
   let items = [], sel = 0;
   let renaming = null; // the tab being renamed, while the palette asks for a name
-  let choosing = null; // { title, options: [{ label, run }] }, while the palette offers a choice
 
   function paletteItems(q) {
     if (renaming) {
@@ -779,10 +827,6 @@
     }
     q = q.trim().toLowerCase();
     const match = (s) => !q || s.toLowerCase().includes(q);
-    if (choosing) {
-      const list = choosing.options.filter((o) => match(o.label)).map((o) => ({ label: o.label, code: o.code ?? "", run: o.run }));
-      return list.length ? [[choosing.title, list]] : [];
-    }
     const groups = [];
     const recent = (active()?.history ?? []).filter(match).slice(0, 6).map((c) => ({ label: c, code: "", insert: c }));
     if (recent.length) groups.push(["Recent", recent]);
@@ -845,7 +889,7 @@
   }
   function openPalette() {
     flash("palette");
-    renaming = null; choosing = null;
+    renaming = null;
     palEnter.textContent = "insert";
     palIn.placeholder = "Search commands…";
     pal.hidden = false; palIn.value = ""; sel = 0;
@@ -858,24 +902,14 @@
     pal.hidden = false; palIn.value = tab.name; sel = 0;
     renderPalette(); palIn.focus(); palIn.select();
   }
-  /** Offers a choice in the palette, starting on option `start`. */
-  function openChoice(title, options, start = 0) {
-    renaming = null;
-    choosing = { title, options };
-    palEnter.textContent = "choose";
-    palIn.placeholder = title;
-    pal.hidden = false; palIn.value = ""; sel = start;
-    renderPalette(); markSelected(); palIn.focus();
-  }
-  function closePalette() { pal.hidden = true; renaming = null; choosing = null; active()?.focus(); }
+  function closePalette() { pal.hidden = true; renaming = null; active()?.focus(); }
   function choose(i) {
     const it = items[i];
     const typed = palIn.value.trim();
     const tab = renaming;
-    const offered = choosing;
     closePalette();
     if (tab) { tabs.rename(tab.id, typed); renderBar(); return; }
-    if (!it) { if (typed && !offered) active()?.paste(typed); return; }
+    if (!it) { if (typed) active()?.paste(typed); return; }
     if (it.run) it.run();
     else active()?.paste(it.insert); // inserted at the prompt, never run: you press Enter
   }
@@ -887,6 +921,111 @@
     else if (e.key === "Escape" || actionFor(e) === "palette") { e.preventDefault(); closePalette(); }
   });
   pal.addEventListener("mousedown", (e) => { if (e.target === pal) closePalette(); });
+
+  // ---------- settings sheet ----------
+  // A short list of rows in the style of the palette. ↑ and ↓ move between rows,
+  // ← and → change the one you're on, and the font row takes typing. A change
+  // applies at once, in every window.
+  const sheet = $("settings"), setBox = $("setBox"), setRows = $("setRows");
+  const ROWS = KTSettings.rowsFor(isMac);
+  let setSel = 0;
+
+  function openSettings() {
+    if (!pal.hidden) closePalette();
+    sheet.hidden = false;
+    setSel = 0;
+    renderSettings();
+  }
+  function closeSettings() {
+    if (sheet.hidden) return;
+    const font = setRows.querySelector("input");
+    if (font && font.value.trim() !== settings.fontFamily) changeSettings({ fontFamily: font.value });
+    sheet.hidden = true;
+    active()?.focus();
+  }
+  function renderSettings() {
+    const typing = document.activeElement?.closest?.(".setrow input");
+    const draft = typing ? typing.value : null; // keep what is being typed when another window changes something
+    setRows.replaceChildren(...ROWS.map((row, i) => {
+      const el = document.createElement("div");
+      el.className = "setrow" + (i === setSel ? " on" : "");
+      el.onmousedown = () => { setSel = i; markSetting(); };
+      const text = document.createElement("div");
+      text.className = "setlabel";
+      const label = document.createElement("span");
+      label.textContent = row.label;
+      text.append(label);
+      if (row.note) {
+        const note = document.createElement("small");
+        note.textContent = isMac ? row.note : row.note.replace("⌘+ and ⌘−, and ⌘0", "Ctrl+Shift+= and Ctrl+Shift+−, and Ctrl+Shift+0");
+        text.append(note);
+      }
+      el.append(text, settingControl(row, draft));
+      return el;
+    }));
+    markSetting();
+  }
+  function settingControl(row, draft) {
+    const value = settings[row.key];
+    const button = (label, onclick, on) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.tabIndex = -1;
+      if (on != null) { b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(on)); }
+      b.onclick = onclick;
+      return b;
+    };
+    const box = document.createElement("div");
+    if (row.kind === "font") {
+      const input = document.createElement("input");
+      input.value = draft ?? value;
+      input.placeholder = "JetBrains Mono";
+      input.spellcheck = false;
+      input.autocomplete = "off";
+      input.setAttribute("aria-label", row.label);
+      input.addEventListener("change", () => changeSettings({ fontFamily: input.value }));
+      box.className = "setfont";
+      box.append(input);
+    } else if (row.kind === "size") {
+      const shown = document.createElement("span");
+      shown.className = "setsize";
+      shown.textContent = String(value);
+      box.className = "setseg";
+      box.append(button("−", () => changeSettings({ fontSize: KTSettings.step(row, value, -1) })), shown,
+        button("+", () => changeSettings({ fontSize: KTSettings.step(row, value, 1) })));
+    } else {
+      box.className = "setseg";
+      box.setAttribute("role", "radiogroup");
+      box.setAttribute("aria-label", row.label);
+      box.append(...row.options.map(([v, label]) => button(label, () => changeSettings({ [row.key]: v }), v === value)));
+    }
+    return box;
+  }
+  /** Highlights the row you're on, and puts the focus in it: the font field, or the sheet. */
+  function markSetting() {
+    setRows.querySelectorAll(".setrow").forEach((r, i) => r.classList.toggle("on", i === setSel));
+    const row = setRows.children[setSel];
+    row?.scrollIntoView({ block: "nearest" });
+    const input = row?.querySelector("input");
+    if (input) { if (document.activeElement !== input) input.focus(); }
+    else setBox.focus();
+  }
+  sheet.addEventListener("keydown", (e) => {
+    e.stopPropagation(); // the sheet's keys never reach the shell or the app's shortcuts
+    const row = ROWS[setSel];
+    const inInput = e.target.tagName === "INPUT";
+    if (e.key === "Escape" || actionFor(e) === "settings") { e.preventDefault(); closeSettings(); }
+    else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); setSel = (setSel + 1) % ROWS.length; markSetting(); }
+    else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); setSel = (setSel - 1 + ROWS.length) % ROWS.length; markSetting(); }
+    else if (inInput && e.key === "Enter") { e.preventDefault(); e.target.blur(); setBox.focus(); } // its change event saves it
+    else if (!inInput && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      const next = KTSettings.step(row, settings[row.key], e.key === "ArrowRight" ? 1 : -1);
+      if (next !== settings[row.key]) changeSettings({ [row.key]: next });
+    }
+  });
+  sheet.addEventListener("mousedown", (e) => { if (e.target === sheet) { e.preventDefault(); closeSettings(); } });
 
   // ---------- asking before closing a running program ----------
   const ask = $("ask"), askText = $("askText"), askOk = $("askOk"), askCancel = $("askCancel");
@@ -953,7 +1092,7 @@
   // A second after each change, this window's tabs go to Rust, which keeps them
   // with where the window is in session.json. Only folders, splits and names:
   // never scrollback, output or commands.
-  const reopenOn = () => readPrefs().reopen !== false;
+  const reopenOn = () => settings.reopen;
   let saveTimer = 0, saving = false; // saving: off until this window has its first tabs
   function saveSoon() {
     if (!saving) return;
@@ -996,25 +1135,12 @@
     return true;
   }
 
-  function chooseReopen() {
-    const on = reopenOn();
-    openChoice("Reopen windows and tabs when Kerstel Terminal starts", [
-      { label: (on ? "● " : "") + "On", run: () => { savePrefs({ reopen: true }); saveNow(); } },
-      { label: (on ? "" : "● ") + "Off", run: () => {
-        savePrefs({ reopen: false });
-        invoke("session_save", { tabs: null }).catch(() => {}); // forget this window's tabs
-        toast("Kerstel Terminal will start with one tab.");
-      } },
-    ], on ? 0 : 1);
-  }
-
   // ---------- telling you when a long command finishes ----------
   // A command that ran at least `notifyAfter` seconds (10 by default, 0 for
   // never) and finished in a pane you can't see: Rust shows a system
   // notification when the app is behind other apps, and otherwise has the window
   // you're in show a message. Either one, clicked, brings back the pane.
-  const NOTIFY_AFTER = [[10, "After 10 seconds"], [30, "After 30 seconds"], [60, "After 1 minute"], [0, "Never"]];
-  const notifyAfter = () => readPrefs().notifyAfter ?? 10; // read fresh: another window may have changed it
+  const notifyAfter = () => settings.notifyAfter;
   // Each pane keeps one tag for as long as it lives, so a notification still
   // finds its pane however many came after it.
   const tagOf = new WeakMap(); // pane -> tag
@@ -1054,18 +1180,6 @@
 
   let finished = null; // shows the pane of the last message about a finished command
 
-  function chooseNotifyAfter() {
-    const now = notifyAfter();
-    const at = Math.max(0, NOTIFY_AFTER.findIndex(([s]) => s === now));
-    openChoice("Notify when a command finishes out of sight", NOTIFY_AFTER.map(([s, label]) => ({
-      label: (s === now ? "● " : "") + label,
-      run: () => {
-        savePrefs({ notifyAfter: s });
-        toast(s ? `You'll hear about commands that take ${KTNotify.duration(s * 1000)} or longer.` : "Notifications are off.");
-      },
-    })), at);
-  }
-
   // ---------- dropping files ----------
   // Files dropped on a pane type their paths at its prompt, quoted for the
   // shell; nothing runs until Enter. A tab dragged along the bar carries no
@@ -1100,6 +1214,7 @@
     if (!pane) return;
     const { text, skipped } = KTDrop.typed(e.paths);
     if (!pal.hidden) closePalette(); // or its next Enter would go to the shell
+    closeSettings();
     if (pane !== active()) goToPane(pane);
     if (text) pane.paste(text);
     pane.focus();
@@ -1170,6 +1285,23 @@
   // saved session, which it hands out once.
   (async () => {
     try { home = await invoke("home_dir"); } catch {}
+    // Settings first, so the first panes open in the chosen font and colours.
+    // The first launch with settings.json brings over what this browser storage
+    // kept before, and writes the file even with nothing to bring, so a later
+    // launch never takes a new install for an earlier version.
+    // Listening first, so a change another window makes meanwhile isn't missed.
+    await window.__TAURI__.webviewWindow?.getCurrentWebviewWindow().listen("settings", (e) => takeSettings(e.payload)).catch(() => {});
+    const loaded = await invoke("settings_get").catch(() => null);
+    takeSettings(loaded);
+    if (loaded?.fresh) {
+      const saved = await invoke("settings_set", { changes: KTSettings.fromPrefs(earlierPrefs) }).catch(() => null);
+      takeSettings(saved);
+      if (saved) { // only once they are safe in settings.json
+        const kept = readPrefs();
+        for (const key of ["fontSize", "hideHints", "notifyAfter", "reopen"]) delete kept[key];
+        try { localStorage.setItem("kerstel-terminal", JSON.stringify(kept)); } catch {}
+      }
+    }
     // After a reload of this page, end the shells its earlier load left behind.
     await invoke("pty_reset_window").catch(() => {});
     const start = window.__KT_START__ ?? {};

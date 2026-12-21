@@ -16,11 +16,13 @@ adds a few quiet helpers:
 - **Tells you when a long command finishes**: a command that took 10 seconds or more and finishes
   where you can't see it shows "npm finished ✓ in 2m 3s · ~/code/app": a system notification
   when you're in another app, or a message in the window when you're in another tab. Click it to
-  go to the pane. It names only the program, never its arguments. Set it with **Notify after long
-  commands…** in the palette.
+  go to the pane. It names only the program, never its arguments. Set how long in Settings.
 - **Reopens your windows and tabs**: on launch, each window comes back where it was, with its
   tabs, their names and splits, and a fresh shell in each pane's folder. Scrollback, output and
-  commands are never saved. Turn it off with **Reopen windows and tabs…** in the palette.
+  commands are never saved. Turn it off in Settings.
+- **Settings** (⌘, or Ctrl+Shift+, on Linux): font, text size, a light or dark look (or follow
+  the system), Option as Meta on macOS, when to hear about long commands, reopening windows, and
+  key hints. A change applies to every window at once.
 - **Drop a file to type its path**: drop files on a pane and their paths appear at its prompt,
   quoted for the shell and followed by a space. Nothing runs until you press Enter.
 - **Split panes**: ⌘D splits the pane you're in to the right and ⌘⇧D splits it down, in the same
@@ -68,6 +70,7 @@ adds a few quiet helpers:
 | Copy / Paste    | ⌘C / ⌘V | Ctrl+Shift+C / V |
 | Text size       | ⌘+ ⌘− ⌘0 | Ctrl+Shift+ + − 0 |
 | Hide key hints  | ⌘/    | Ctrl+Shift+/     |
+| Settings        | ⌘,    | Ctrl+Shift+,     |
 
 Dividers and exit status need shell integration, which Kerstel Terminal loads automatically for
 **zsh** and **bash** without changing your dotfiles. Other shells work as a plain terminal.
