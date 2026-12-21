@@ -275,6 +275,7 @@ fn main() {
             update::update_get,
             update::update_later,
             update::update_install,
+            update::update_restart,
         ])
         .build(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start")

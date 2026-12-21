@@ -1,8 +1,10 @@
 //! Updates: Kerstel Terminal checks the latest release's `latest.json` soon after
 //! launch and every few hours, while "Check for updates automatically" is on in
 //! Settings, and tells every window when a newer version is out. Nothing is
-//! downloaded or installed until you choose Restart to update in a window, which
-//! first asks when a program is running (`restartToUpdate` in app.js).
+//! downloaded or installed until you choose Restart to update in a window. Once
+//! it is installed, the window asks before restarting when a program is running,
+//! so a program started during the download is asked about too
+//! (`restartToUpdate` in app.js).
 //!
 //! The app in a macOS `.app` and an AppImage replace themselves. A `.deb` (and
 //! anything else) can't, so its notice links to the download page instead.
@@ -82,6 +84,8 @@ pub struct Found {
     current: String,
     way: Way,
     page: &'static str,
+    /// Downloaded and installed: a restart finishes it.
+    installed: bool,
 }
 
 #[derive(Default)]
@@ -129,8 +133,14 @@ pub fn start(app: &AppHandle) {
 /// Later for.
 async fn find(app: &AppHandle, asked: bool) -> Result<Option<Found>, String> {
     let updates = app.state::<Updates>();
-    if updates.installing.load(Ordering::SeqCst) {
-        return Ok(updates.found.lock().unwrap().as_ref().map(|(_, f)| f.clone()));
+    // While one downloads, or once it is installed, it stays the one to show.
+    let pending = updates.found.lock().unwrap().as_ref().filter(|(_, f)| f.installed).map(|(_, f)| f.clone());
+    if updates.installing.load(Ordering::SeqCst) || pending.is_some() {
+        if asked {
+            *updates.later.lock().unwrap() = None;
+            let _ = app.emit("update", updates.shown());
+        }
+        return Ok(pending.or_else(|| updates.found.lock().unwrap().as_ref().map(|(_, f)| f.clone())));
     }
     let mut builder = app.updater_builder().timeout(TIMEOUT);
     if let Some(url) = std::env::var(URL_VAR).ok().filter(|u| !u.is_empty()) {
@@ -139,7 +149,7 @@ async fn find(app: &AppHandle, asked: bool) -> Result<Option<Found>, String> {
     }
     let update = builder.build().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let found = update.map(|u| {
-        let f = Found { version: u.version.clone(), current: u.current_version.clone(), way: this_way(app), page: PAGE };
+        let f = Found { version: u.version.clone(), current: u.current_version.clone(), way: this_way(app), page: PAGE, installed: false };
         (u, f)
     });
     let result = found.as_ref().map(|(_, f)| f.clone());
@@ -171,13 +181,15 @@ pub fn update_later(app: AppHandle, updates: tauri::State<'_, Updates>) {
     let _ = app.emit("update", None::<Found>);
 }
 
-/// Restart to update: downloads the update, checks its signature, installs it
-/// over this copy, and restarts. The window has already asked about running
-/// programs; the other windows save their tabs first, so all of them reopen.
+/// Restart to update, first part: downloads the update, checks its signature,
+/// and installs it over this copy. Every window hears how far it got and how it
+/// ended, as `update-progress` and `update` events. It doesn't restart: the
+/// window asks about running programs first, then calls `update_restart`.
 #[tauri::command]
-pub async fn update_install(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+pub async fn update_install(app: AppHandle) -> Result<(), String> {
     let updates = app.state::<Updates>();
     let update = match updates.found.lock().unwrap().as_ref() {
+        Some((_, f)) if f.installed => return Ok(()),
         Some((u, f)) if f.way == Way::InPlace => u.clone(),
         Some(_) => return Err(format!("This copy of Kerstel Terminal can't update itself. Download the new version from {PAGE}.")),
         None => return Err("There's no update to install.".into()),
@@ -185,6 +197,7 @@ pub async fn update_install(app: AppHandle, window: WebviewWindow) -> Result<(),
     if updates.installing.swap(true, Ordering::SeqCst) {
         return Err("Kerstel Terminal is already updating.".into());
     }
+    *updates.later.lock().unwrap() = None;
     let (mut got, mut shown) = (0u64, u64::MAX);
     let progress = |chunk: usize, total: Option<u64>| {
         got += chunk as u64;
@@ -196,9 +209,26 @@ pub async fn update_install(app: AppHandle, window: WebviewWindow) -> Result<(),
             }
         }
     };
-    if let Err(e) = update.download_and_install(progress, || {}).await {
-        updates.installing.store(false, Ordering::SeqCst);
-        return Err(format!("Couldn't update Kerstel Terminal: {e}"));
+    let result = update.download_and_install(progress, || {}).await;
+    if result.is_ok() {
+        if let Some((_, f)) = updates.found.lock().unwrap().as_mut() {
+            f.installed = true;
+        }
+    }
+    updates.installing.store(false, Ordering::SeqCst);
+    // Every window's card leaves its progress: ready to restart, or to try again.
+    let _ = app.emit("update", updates.shown());
+    result.map_err(|e| format!("Couldn't update Kerstel Terminal: {e}"))
+}
+
+/// Restart to update, second part: once the window has asked about running
+/// programs, the other windows save their tabs, so all of them reopen, and the
+/// app restarts into the new version.
+#[tauri::command]
+pub async fn update_restart(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let installed = app.state::<Updates>().found.lock().unwrap().as_ref().is_some_and(|(_, f)| f.installed);
+    if !installed {
+        return Err("There's no installed update to restart into.".into());
     }
     let session = app.state::<crate::session::Session>();
     session.flush(&app, window.label());
@@ -249,7 +279,7 @@ mod tests {
     }
 
     fn found(version: &str) -> Found {
-        Found { version: version.into(), current: "0.7.1".into(), way: Way::InPlace, page: PAGE }
+        Found { version: version.into(), current: "0.7.1".into(), way: Way::InPlace, page: PAGE, installed: false }
     }
 
     #[test]
@@ -265,7 +295,7 @@ mod tests {
     fn the_windows_get_camel_case() {
         assert_eq!(
             serde_json::to_value(found("0.8.0")).unwrap(),
-            serde_json::json!({ "version": "0.8.0", "current": "0.7.1", "way": "inPlace", "page": PAGE })
+            serde_json::json!({ "version": "0.8.0", "current": "0.7.1", "way": "inPlace", "page": PAGE, "installed": false })
         );
     }
 }

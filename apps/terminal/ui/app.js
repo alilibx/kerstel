@@ -821,7 +821,7 @@
     ["Clear screen", "clear"], ["Bigger text", "zoomIn"], ["Smaller text", "zoomOut"], ["Reset text size", "zoomReset"],
     ["Show or hide key hints", "hints"], ["Settings…", "settings"],
     ["Check for updates…", "checkUpdates"],
-    ["Restart to update", "installUpdate", null, false, () => update?.way === "inPlace"],
+    ["Restart to update", "installUpdate", null, false, () => update?.way === "inPlace"], // also finishes an installed one
     ["Download the new version", "installUpdate", null, false, () => update != null && update.way !== "inPlace"],
     ["Show the command that finished", "showFinished", null, false, () => finished != null],
   ];
@@ -1132,47 +1132,61 @@
   // Rust looks for a new version (update.rs) and sends every window an `update`
   // event: the version, or null to hide the notice. Nothing downloads or
   // installs until you choose Restart to update, and the notice never takes the
-  // focus from the terminal. A copy that can't replace itself, such as a .deb,
-  // offers the download page instead.
+  // focus from the terminal. Once the update is installed, it asks about running
+  // programs right before restarting, so one started during the download is
+  // asked about too. A copy that can't replace itself, such as a .deb, offers
+  // the download page instead. The quick terminal shows no card, but its
+  // palette offers the same actions.
   const upCard = $("update"), upText = $("updateText"), upLater = $("updateLater"), upGo = $("updateGo");
-  let update = null, updating = false;
+  let update = null, busy = false; // busy: this window is installing or asking
 
   function showUpdate(found) {
-    if (quick || updating) return; // the quick terminal stays out of it
     update = found ?? null;
-    upCard.hidden = !update;
+    upCard.hidden = quick || !update;
     if (!update) return;
     const inPlace = update.way === "inPlace";
-    upText.textContent = `Kerstel Terminal ${update.version} is ${inPlace ? "ready" : "out"}`;
-    upGo.textContent = inPlace ? "Restart to update" : "Download";
+    upText.textContent = update.installed
+      ? `Kerstel Terminal ${update.version} is installed`
+      : `Kerstel Terminal ${update.version} is ${inPlace ? "ready" : "out"}`;
+    upGo.textContent = update.installed ? "Restart" : inPlace ? "Restart to update" : "Download";
     upGo.title = inPlace ? `Restart and update from ${update.current}` : update.page;
-    upGo.disabled = upLater.disabled = false;
+    upGo.disabled = upLater.disabled = busy;
   }
   async function restartToUpdate() {
-    if (!update || updating) return;
-    if (update.way !== "inPlace") {
-      invoke("open_link", { target: update.page, cwd: null }).catch((e) => toast(`Could not open it: ${e}`, "bad"));
+    const chosen = update; // Later in another window may hide it meanwhile
+    if (!chosen || busy) return;
+    if (chosen.way !== "inPlace") {
+      invoke("open_link", { target: chosen.page, cwd: null }).catch((e) => toast(`Could not open it: ${e}`, "bad"));
       return;
     }
-    if (!(await mayClose(null, "in Kerstel Terminal", "Restart to update"))) return;
-    updating = true;
-    upText.textContent = `Updating to ${update.version}…`;
-    upGo.disabled = upLater.disabled = true;
-    await saveNow();
+    busy = true;
     try {
-      await invoke("update_install"); // restarts the app when it's done
-    } catch (e) {
-      updating = false;
+      if (!chosen.installed) {
+        upText.textContent = `Updating to ${chosen.version}…`;
+        upGo.disabled = upLater.disabled = true;
+        await invoke("update_install"); // every window's card hears how it ended
+      }
+      busy = false; // the card may offer Restart while the question is open
       showUpdate(update);
+      if (!(await mayClose(null, "in Kerstel Terminal", "Restart to update"))) return;
+      busy = true;
+      await saveNow();
+      await invoke("update_restart"); // restarts the app
+    } catch (e) {
       toast(String(e), "bad");
+    } finally {
+      busy = false;
+      showUpdate(update);
     }
   }
   async function checkForUpdates() {
     toast("Checking for updates…");
     try {
       const found = await invoke("update_check"); // also sends the `update` event
-      if (found) { $("toast").hidden = true; showUpdate(found); }
-      else toast("Kerstel Terminal is up to date.", "ok");
+      showUpdate(found);
+      if (!found) toast("Kerstel Terminal is up to date.", "ok");
+      else if (quick) toast(`Kerstel Terminal ${found.version} is ${found.way === "inPlace" ? "ready: choose Restart to update in the palette" : "out: choose Download the new version in the palette"}.`, "ok");
+      else $("toast").hidden = true;
     } catch (e) {
       toast(`Couldn't check for updates: ${e}`, "bad");
     }
@@ -1184,7 +1198,7 @@
     const webview = window.__TAURI__.webviewWindow?.getCurrentWebviewWindow();
     webview?.listen("update", (e) => showUpdate(e.payload)).catch(() => {});
     webview?.listen("update-progress", (e) => {
-      if (update && !upCard.hidden) {
+      if (update && !upCard.hidden && !update.installed) {
         upText.textContent = `Updating to ${update.version}… ${e.payload}%`;
         upGo.disabled = upLater.disabled = true;
       }
