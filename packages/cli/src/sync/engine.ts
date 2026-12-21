@@ -16,6 +16,7 @@ import {
 } from "./crypto";
 import { SyncHttpError, type SyncClient } from "./http";
 import { adoptUpgrade, conflictValue2, pull2, push2, rotate2, settle2, syncOnce2 } from "./engine2";
+import { completePendingJoins, machineSelf } from "./machine";
 import { needsFullPull, saveHead, setFullPull, writeSync, type SyncConfig } from "./state";
 
 /**
@@ -45,10 +46,12 @@ export interface SyncReport {
   backups: string[];
   /** Format 2: records that failed a check (signature, name, counter) and were not applied, described without a value. */
   refused: string[];
+  /** Machines this sync finished adding, by name: their `machine add` had stopped waiting (spec §8.2). */
+  machines: string[];
 }
 
 export function emptyReport(): SyncReport {
-  return { applied: [], pushed: [], conflicts: [], backups: [], refused: [] };
+  return { applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [] };
 }
 
 const key = (ref: SecretRef) => `${ref.scope}\0${ref.key}`;
@@ -316,6 +319,8 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncReport> {
   if (ctx.config.v2) {
     await syncOnce2(ctx, report);
     report.conflicts = openConflicts(ctx.vault);
+    // A machine that answered its join value after `machine add` stopped waiting.
+    if (!machineSelf(ctx)) report.machines = await completePendingJoins(ctx);
     return report;
   }
   await pull(ctx, report);

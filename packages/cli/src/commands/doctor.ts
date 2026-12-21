@@ -15,6 +15,7 @@ import { renderTable } from "../ui/table";
 import { SYMBOLS, theme } from "../ui/theme";
 import { glanceSync } from "../sync/background";
 import { readInstallRecord } from "../sync/install-record";
+import { machineAccess } from "../sync/machine";
 import { loadSync, SYNC_META, type SyncConfig } from "../sync/state";
 import { syncTimer, type TimerStatus } from "../sync/timer";
 import { githubReleases } from "../update/release-source";
@@ -224,6 +225,7 @@ export async function doctorCommand(
       timer,
       now: Date.now(),
       serverVersion: await installedServer,
+      machine: machineAccess(ctx.vault, ctx.dataKey),
     };
 
     const checks = gatherChecks(facts);

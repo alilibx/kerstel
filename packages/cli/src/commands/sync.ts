@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { openContext, type CliContext } from "../context";
@@ -71,6 +72,9 @@ import { vaultPath } from "../paths";
 import { cliName } from "../ui/cli-name";
 import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
+import { entryOf, parseAccessList } from "../../../server/src/access-list";
+import { MACHINE_META } from "../environment";
+import { machineSelf, machineSummary } from "../sync/machine";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
 import { runWizard } from "../sync/wizard";
@@ -105,7 +109,7 @@ export interface SyncDeps {
 }
 
 /** How often each side of a pairing asks the server for news. The new device's polls count against a per-address limit of 30 a minute. */
-const POLL_MS = { addDevice: 2_000, join: 3_000 } as const;
+export const POLL_MS = { addDevice: 2_000, join: 3_000 } as const;
 
 const usage = () => `Usage:
   ${cliName()} sync setup <url> [--pin <pin>] [--yes]
@@ -128,11 +132,11 @@ function thisDevice(deps: SyncDeps): { name: string; platform: string } {
   return { name: deps.deviceName ?? (hostname() || "this device"), platform };
 }
 
-function plural(n: number, one: string, many = `${one}s`): string {
+export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-function when(ms: number | null): string {
+export function when(ms: number | null): string {
   if (ms === null) return "never";
   return new Date(ms).toISOString().replace("T", " ").slice(0, 16);
 }
@@ -143,7 +147,7 @@ function isUnknownDevice(error: unknown): boolean {
 }
 
 /** One line for a failure: the server's own message, which never carries a value. */
-function explain(error: unknown): string {
+export function explain(error: unknown): string {
   if (isUnknownDevice(error)) {
     return (
       "The server no longer knows this device: another device removed it, or the vault was deleted. " +
@@ -190,7 +194,7 @@ function isUnpinnedSelfSigned(error: unknown): boolean {
   return /self[- ]signed/i.test(error.message);
 }
 
-const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [], refused: [] });
+const emptyReport = (): SyncReport => ({ applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [] });
 
 export const isInteractive = (deps: SyncDeps) => deps.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
 
@@ -199,9 +203,14 @@ export const isInteractive = (deps: SyncDeps) => deps.interactive ?? (process.st
  * lives. Null when the slot is gone: it expired, or the other device said no.
  * A dropped connection or the rate limit only slows it down.
  */
-async function waitFor<T>(check: () => Promise<T | null>, everyMs: number, deps: SyncDeps): Promise<T | null> {
+export async function waitFor<T>(
+  check: () => Promise<T | null>,
+  everyMs: number,
+  deps: SyncDeps,
+  ttlMs: number = TIMING.pairingTtlMs,
+): Promise<T | null> {
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
-  const deadline = Date.now() + TIMING.pairingTtlMs + 30_000;
+  const deadline = Date.now() + ttlMs + 30_000;
   while (Date.now() < deadline) {
     try {
       const found = await check();
@@ -507,7 +516,7 @@ export function clientFor(config: SyncConfig, deps: Pick<SyncDeps, "fetch" | "no
   });
 }
 
-function contextFor(ctx: CliContext, deps: SyncDeps): SyncContext | null {
+export function contextFor(ctx: CliContext, deps: SyncDeps): SyncContext | null {
   const config = loadSync(ctx.vault, ctx.dataKey);
   if (!config) return null;
   return { vault: ctx.vault, dataKey: ctx.dataKey, config, client: clientFor(config, deps, ctx.vault.getMeta(SYNC_META.lastAddress)) };
@@ -751,7 +760,7 @@ async function backgroundSync(ctx: CliContext, deps: SyncDeps, started: number):
 }
 
 /** A failed audit write must not turn a finished pairing or removal into a failure. */
-function recordDevice(vault: Vault): void {
+export function recordDevice(vault: Vault): void {
   try {
     vault.record("device", null);
   } catch (error) {
@@ -765,6 +774,7 @@ async function finish(
   report: SyncReport,
   options: { keep: "local" | "remote" | null; reveal: boolean; deps: SyncDeps },
 ): Promise<number> {
+  for (const name of report.machines) ok(`Added the machine ${name}. It pulls what it was granted as it finishes joining.`);
   if (report.applied.length > 0) ok(`Pulled ${plural(report.applied.length, "change")} from your other devices.`);
   if (report.pushed.length > 0) ok(`Pushed ${plural(report.pushed.length, "change")}.`);
   for (const dir of report.backups) info(`Values a pull replaced are in the encrypted backup at ${dir}`);
@@ -945,12 +955,16 @@ async function devices(args: string[], deps: SyncDeps, open: () => Promise<CliCo
       fail(`Could not list devices: ${explain(error)}`);
       return 1;
     }
+    // Spec §8.4: your devices and machines together, with a role.
+    const trusted = sync.config.v2 ? parseAccessList(sync.config.v2.accessList.body) : null;
+    const roleOf = (id: string) => (trusted ? (entryOf(trusted, id)?.role ?? null) : "owner");
     if (json) {
       console.log(
         JSON.stringify(
           list.map((d) => {
             const name = verifiedName(sync.config.syncKey, sync.config.vaultId, d);
             return {
+              role: roleOf(d.id),
               name: name?.name ?? null,
               platform: name?.platform ?? null,
               verified: Boolean(name),
@@ -974,8 +988,9 @@ async function devices(args: string[], deps: SyncDeps, open: () => Promise<CliCo
           ? yellow("(unverified: its keys do not match its sealed name)")
           : dim(`(name sealed with a newer key: run ${cliName()} sync to read it)`);
       const me = d.id === sync.config.deviceId ? `  ${dim("this device")}` : "";
+      const role = roleOf(d.id) === "machine" ? `  ${dim("machine")}` : "";
       console.log(
-        `${label}  ${dim(fingerprint(d.signPub))}  added ${when(d.addedAt)}  last seen ${when(d.lastSeen)}${me}`,
+        `${label}${role}  ${dim(fingerprint(d.signPub))}  added ${when(d.addedAt)}  last seen ${when(d.lastSeen)}${me}`,
       );
     }
     return 0;
@@ -1021,6 +1036,19 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     }
     if (!sync) {
       notOn();
+      return 0;
+    }
+    if (machineSelf(sync)) {
+      // Only your own devices sign the access list, so a machine can't take
+      // itself out: it stops syncing here, and stays listed until removed.
+      if (deleteVault) {
+        fail("A machine can't delete the vault. Turn sync off without --delete-vault.");
+        return 2;
+      }
+      forgetSync(ctx.vault);
+      removeTimer(deps);
+      ok("Sync is off for this machine. What it pulled stays here.");
+      info(`It stays in the vault, with its grants, until one of your own devices removes it: ${cliName()} sync remove-device <name>`);
       return 0;
     }
     try {
@@ -1240,17 +1268,27 @@ async function addDevice(args: string[], deps: SyncDeps, open: () => Promise<Cli
  * It takes the `ks1-…` value from `add-device` (on the command line or pasted
  * at a hidden prompt), or the older `<url> <code>` pair.
  */
-async function join(args: string[], deps: SyncDeps, open: () => Promise<CliContext>): Promise<number> {
+export async function join(
+  args: string[],
+  deps: SyncDeps,
+  open: () => Promise<CliContext>,
+  mode: "device" | "machine" = "device",
+): Promise<number> {
+  const machine = mode === "machine";
   const usage = () => {
-    fail(`Usage: ${cliName()} sync join [<value>]`);
+    fail(machine ? `Usage: ${cliName()} machine join [<value> | -]` : `Usage: ${cliName()} sync join [<value>]`);
     return 2;
   };
-  if (args[0]?.startsWith("-")) return usage();
+  // `machine join -` reads the value from stdin, so it never shows in a process list (spec §8.1).
+  const fromStdin = machine && args.length === 1 && args[0] === "-";
+  if (args[0]?.startsWith("-") && !fromStdin) return usage();
   let words = args;
+  if (fromStdin) words = (await (deps.stdin ?? (() => Bun.stdin.text()))()).split(/\s+/);
   if (words.length === 0) {
     if (!isInteractive(deps)) return usage();
     try {
-      const pasted = await (deps.prompter ?? new ClackPrompter()).text("Paste the line from sync add-device", { secret: true });
+      const from = machine ? "machine add" : "sync add-device";
+      const pasted = await (deps.prompter ?? new ClackPrompter()).text(`Paste the line from ${from}`, { secret: true });
       words = pasted.split(/\s+/);
     } catch (error) {
       if (error instanceof CancelledError) {
@@ -1274,6 +1312,14 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     }
     return 2;
   }
+  if (input.machine && !machine) {
+    fail(`That join value is for a machine. On the machine, run: ${cliName()} machine join`);
+    return 2;
+  }
+  if (machine && !input.machine) {
+    fail(`That join value is for one of your own devices: run ${cliName()} sync join. To add a machine, run ${cliName()} machine add on one of your devices.`);
+    return 2;
+  }
   const servers = input.urls.map(normaliseServerUrl);
   const unsafe = servers.find((url) => !isSafeServerUrl(url));
   if (unsafe !== undefined) {
@@ -1292,6 +1338,15 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
   try {
     if (loadSync(ctx.vault, ctx.dataKey)) {
       fail(`Sync is already on for this vault. To join another one, run ${cliName()} sync off first.`);
+      return 1;
+    }
+    // A machine's vault holds what it was granted and nothing else: anything
+    // here would stay on the machine, outside what your devices can see.
+    if (machine && (ctx.vault.listSecrets().length > 0 || ctx.vault.listEnvironments().length > 0)) {
+      fail(
+        "This vault already holds secrets or environments, and a machine's vault holds only what it was granted. " +
+          "Join from an empty vault, such as one for another user or another KERSTEL_HOME.",
+      );
       return 1;
     }
     const keys = generateDeviceKeys();
@@ -1329,8 +1384,12 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       return 1;
     }
     const server = pairing.address() ?? tried;
-    console.log(`This device: ${bold(me.name)}, key fingerprint ${fingerprint(signPub)}`);
-    console.log(dim("Confirm it on the other device, and check that it shows the same fingerprint. Waiting…"));
+    if (machine) {
+      console.log(dim(`Waiting for your device to add this machine. ${cliName()} machine add adds it as soon as it sees this, or that device's next sync does…`));
+    } else {
+      console.log(`This device: ${bold(me.name)}, key fingerprint ${fingerprint(signPub)}`);
+      console.log(dim("Confirm it on the other device, and check that it shows the same fingerprint. Waiting…"));
+    }
 
     let accepted;
     try {
@@ -1341,6 +1400,8 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
         },
         POLL_MS.join,
         deps,
+        // The server ends the wait when the slot closes; a machine's may be open a day.
+        machine ? TIMING.pairingMaxTtlMs : TIMING.pairingTtlMs,
       );
     } catch (error) {
       fail(`Could not join: ${explainBeforeSync(error, server, JOIN_PIN_DOES_NOT_MATCH)}`);
@@ -1365,7 +1426,18 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     let confirmed: boolean;
     try {
       sealed = await client.keysV2();
-      if (sealed.sealedKey === null) confirmed = false;
+      if (machine) {
+        // A machine holds no directory key: the confirmation covers the access
+        // list alone, which must list this device as a machine.
+        joined =
+          sealed.sealedKey === null && sealed.slices !== undefined
+            ? await joinedAccessList(client, accepted.vaultId, deviceId, (hash) => confirms("", sealed!.epoch, hash), {
+                signPub: publicKeyOf(keys.sign),
+                encPub: publicKeyOf(keys.enc),
+              })
+            : null;
+        confirmed = joined !== null && entryOf(parseAccessList(joined.accessList.body), deviceId)?.role === "machine";
+      } else if (sealed.sealedKey === null) confirmed = false;
       else if (sealed.slices === undefined) confirmed = confirms(sealed.sealedKey, sealed.epoch);
       else {
         // Format 2: the confirmation also covers the access list that adds this
@@ -1383,9 +1455,12 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     }
     if (!confirmed) {
       fail(
-        "The key the server sent is not the one the other device confirmed, so this device did not join and nothing " +
-          `was saved. On the other device, remove this one (${cliName()} sync remove-device "${me.name}"), then pair again. ` +
-          "If it happens again, do not trust this server.",
+        machine
+          ? "What the server sent is not what your device confirmed, so this machine did not join and nothing was saved. " +
+              `On your device, remove it (${cliName()} sync remove-device <its name>), then add it again. If it happens again, do not trust this server.`
+          : "The key the server sent is not the one the other device confirmed, so this device did not join and nothing " +
+              `was saved. On the other device, remove this one (${cliName()} sync remove-device "${me.name}"), then pair again. ` +
+              "If it happens again, do not trust this server.",
       );
       return 1;
     }
@@ -1407,7 +1482,10 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       vaultId: accepted.vaultId,
       deviceId,
       epoch: sealed.epoch,
-      syncKey: joined
+      // A machine never uses one: a random key stands in, opening nothing.
+      syncKey: machine
+        ? randomBytes(32)
+        : joined
         ? openDirectoryKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }, (id) => joined!.sealers[id]).key
         : openSyncKey(sealed.sealedKey!, keys.enc, { vaultId: accepted.vaultId, deviceId, epoch: sealed.epoch }),
       keys,
@@ -1419,11 +1497,12 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
     ctx.vault.transaction(() => {
       if (!joined) refuseEnvironments(ctx.vault, "vault");
       writeSync(ctx.vault, ctx.dataKey, config);
-      ctx.vault.sync.trackAll();
+      if (machine) ctx.vault.setMeta(MACHINE_META, "1");
+      else ctx.vault.sync.trackAll();
       setFullPull(ctx.vault, true);
     });
     recordDevice(ctx.vault);
-    ok(`Joined the vault on ${server}.`);
+    ok(machine ? `Joined the vault on ${server} as a machine.` : `Joined the vault on ${server}.`);
 
     const sync: SyncContext = { vault: ctx.vault, dataKey: ctx.dataKey, config, client };
     let report: SyncReport | null = null;
@@ -1434,6 +1513,7 @@ async function join(args: string[], deps: SyncDeps, open: () => Promise<CliConte
       fail(`The first sync failed: ${explain(error)}. Run ${cliName()} sync to finish it.`);
     }
     const code = report === null ? 1 : await finish(sync, report, { keep: null, reveal: false, deps });
+    if (machine && report !== null) for (const line of machineSummary(sync)) info(line);
     // The device has joined either way: its pulls finish a first sync that failed.
     schedule(ctx.vault, deps);
     return code;

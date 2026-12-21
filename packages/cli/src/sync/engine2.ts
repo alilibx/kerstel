@@ -6,6 +6,7 @@ import {
   parseAccessList,
   readersOf,
   signAccessList,
+  type AccessEntry,
   type AccessList,
   type SignedAccessList,
   type TrustedAccessList,
@@ -126,6 +127,12 @@ export interface Signer {
 
 const signerOf = (ctx: SyncContext): Signer => ({ deviceId: ctx.config.deviceId, key: ctx.config.keys.sign });
 
+/** This device's entry when it is a machine: no directory key, and only its grants (spec §8). */
+function asMachine(ctx: SyncContext): AccessEntry | null {
+  const entry = entryOf(trustedList(ctx).list, ctx.config.deviceId);
+  return entry?.role === "machine" ? entry : null;
+}
+
 /** The directory key sealed to `recipient` and signed by `signer` (spec §7.1). */
 export function sealDirectoryKey(key: Buffer, vaultId: string, epoch: number, recipient: { id: string; encPub: string }, signer: Signer): string {
   const sealed = sealSyncKey(key, recipient.encPub, { vaultId, deviceId: recipient.id, epoch });
@@ -173,7 +180,8 @@ export async function refreshAccessList(ctx: SyncContext): Promise<void> {
     v2.accessList = version;
     rememberVersion(v2, previous, version.signer, trusted.list);
   }
-  if (!entryOf(trusted.list, ctx.config.deviceId)) {
+  const me = entryOf(trusted.list, ctx.config.deviceId);
+  if (!me) {
     throw new Error(`This device is no longer in the vault's access list. Run ${cliName()} sync off, then pair it again.`);
   }
 }
@@ -193,7 +201,14 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
   if (res.epoch < ctx.config.epoch) {
     throw new Error(`The server sent keys from epoch ${res.epoch}, older than the ${ctx.config.epoch} this device holds. The server may be misbehaving.`);
   }
-  if (res.epoch !== ctx.config.epoch) {
+  const machine = asMachine(ctx);
+  if (res.epoch !== ctx.config.epoch && machine) {
+    // One of your devices replaced every key. A machine never held the
+    // directory key: from here on, the owners listed now hand out its keys.
+    v2.sealers = ownersOf(trustedList(ctx).list);
+    ctx.config.epoch = res.epoch;
+    rotated = true;
+  } else if (res.epoch !== ctx.config.epoch) {
     if (res.sealedKey === null) throw new Error("The server sent no directory key for this device.");
     const opened = openDirectoryKey(res.sealedKey, ctx.config.keys.enc, { vaultId, deviceId, epoch: res.epoch }, ownerKey(ctx));
     // A rotation: from here on only the owners listed now, and the owner who
@@ -223,7 +238,11 @@ export async function refreshKeys(ctx: SyncContext): Promise<boolean> {
     }
     slices.push({ id: s.id, name, epoch: s.epoch, key });
   }
-  for (const held of v2.slices) if (!slices.some((s) => s.id === held.id)) slices.push(held);
+  // A slice the server stops listing keeps the key this device holds: the
+  // server can't take a slice away by leaving it out. On a machine the access
+  // list decides instead, and a slice no longer granted goes.
+  const granted = machine ? new Set((machine.grants ?? []).map((g) => g.slice)) : null;
+  for (const held of v2.slices) if (!slices.some((s) => s.id === held.id) && (!granted || granted.has(held.id))) slices.push(held);
   const names = new Set<string>();
   for (const slice of slices) {
     if (names.has(slice.name)) throw new Error(`The vault has two slices for ${slice.name}. The server may be misbehaving.`);
@@ -508,7 +527,7 @@ export async function pull2(ctx: SyncContext, report: SyncReport, full = false):
   // another device removed; when another device just added it, a full pull
   // fetches them once the next sync has merged the directory.
   let again = notes.missingKey;
-  if (skipped.size > 0) {
+  if (skipped.size > 0 && !asMachine(ctx)) {
     const remote = await remoteEnvironments(ctx);
     if ([...skipped].some((e) => remote.includes(e))) again = true;
   }
@@ -581,6 +600,22 @@ function applyEnvironmentList(ctx: SyncContext, environments: string[], local: s
  */
 export async function syncDirectory(ctx: SyncContext, report: SyncReport): Promise<void> {
   const v2 = state(ctx);
+  const machine = asMachine(ctx);
+  if (machine) {
+    // A machine never reads the directory (spec §5): its environments are the
+    // ones its grants name, from the slice names its keys open.
+    const environments = [
+      ...new Set(
+        (machine.grants ?? [])
+          .map((g) => v2.slices.find((s) => s.id === g.slice))
+          .map((s) => (s ? parseSliceName(s.name)?.environment : undefined))
+          .filter((e): e is string => typeof e === "string" && e !== ""),
+      ),
+    ].sort();
+    applyEnvironmentList(ctx, environments, ctx.vault.listEnvironments(), report);
+    persist(ctx);
+    return;
+  }
   const { vaultId } = ctx.config;
   const local = ctx.vault.listEnvironments();
   let synced: { rev: number; environments: string[] } | null = null;
@@ -626,12 +661,14 @@ class RotatedMeanwhile extends Error {}
  * sealed to every device the access list lets read it (plan decision 6).
  * Saved before any record goes out under it.
  */
-async function ensureSlice(ctx: SyncContext, name: string): Promise<SliceState> {
+export async function ensureSlice(ctx: SyncContext, name: string): Promise<SliceState> {
   const v2 = state(ctx);
   const { vaultId } = ctx.config;
   for (let attempt = 1; ; attempt += 1) {
     const held = v2.slices.find((s) => s.name === name);
     if (held) return held;
+    // Only your devices make slices: they hold the directory key the ID comes from.
+    if (asMachine(ctx)) throw new Error(`This machine has no grant for ${name}.`);
     // From the directory key of the epoch this device holds now.
     const id = sliceIdOf(ctx.config.syncKey, name);
     const list = trustedList(ctx).list;
@@ -679,7 +716,15 @@ export async function push2(ctx: SyncContext, report: SyncReport): Promise<void>
 async function pushBatches(ctx: SyncContext, report: SyncReport): Promise<boolean> {
   let again = false;
   const { vaultId, deviceId } = ctx.config;
-  const pending = ctx.vault.sync.rows().filter((r) => r.dirty && !r.conflict);
+  // A machine pushes only values it may write: a read-only one never pushes
+  // (spec §8.3). Its commands refuse such changes first; this is the backstop.
+  const machine = asMachine(ctx);
+  const mayPush = (row: SyncKey): boolean => {
+    if (!machine) return true;
+    const slice = state(ctx).slices.find((s) => s.name === sliceName(row.scope, row.environment ?? ""));
+    return slice !== undefined && canWrite(trustedList(ctx).list, deviceId, slice.id, (row.environment ?? "") === "", Date.now());
+  };
+  const pending = ctx.vault.sync.rows().filter((r) => r.dirty && !r.conflict && mayPush(r));
   for (let i = 0; i < pending.length; i += PUSH_BATCH) {
     const batch = pending.slice(i, i + PUSH_BATCH);
     const sent = new Map<string, { ref: ValueRef; change: number; counter: number }>();

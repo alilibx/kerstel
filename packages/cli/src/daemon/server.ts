@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { createChainSource, type ChainSource } from "../audit/chain";
-import { TICKET_VARIABLE, chooseEnvironment, lookupFailure } from "../environment";
+import { TICKET_VARIABLE, chooseEnvironment, isMachineVault, lookupFailure } from "../environment";
 import { canonicalRoot } from "../vault/projects";
 import type { Lookup, Vault } from "../vault/store";
 import {
@@ -177,6 +177,7 @@ export async function startDaemon(options: DaemonOptions): Promise<DaemonHandle>
             env: typeof message.ticket === "string" && message.ticket ? { [TICKET_VARIABLE]: message.ticket } : {},
             environments: vault.listEnvironments(),
             checkout: checkout ? { rootPath: checkout.rootPath, environment: checkout.environment ?? null } : null,
+            machine: isMachineVault(vault),
           });
           if (!choice.ok) return errorResponse(id, "bad_request", choice.message);
 

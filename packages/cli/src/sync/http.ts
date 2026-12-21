@@ -17,6 +17,8 @@ import {
   type KeysResponse,
   type RotateBody,
   type RotateBodyV2,
+  type ChangeAccessBody,
+  type RotateSlicesBody,
   type SliceInput,
 } from "../../../server/src/protocol";
 import type { SignedAccessList } from "../../../server/src/access-list";
@@ -446,8 +448,17 @@ export function syncClient(options: ClientOptions) {
     rotate(body: RotateBody | RotateBodyV2) {
       return call<{ epoch: number; head: number }>("POST", `${vault}/epochs`, body);
     },
-    openPairing(pairingId: string) {
-      return call<{ expiresAt: number }>("POST", `${vault}/pairings`, { pairingId });
+    /** `validMs` keeps the slot open longer than the server's 10 minutes, up to a day (`machine add --valid`). */
+    openPairing(pairingId: string, validMs?: number) {
+      return call<{ expiresAt: number }>("POST", `${vault}/pairings`, validMs === undefined ? { pairingId } : { pairingId, validMs });
+    },
+    /** Format 2: a machine's grants or end time changed without new keys (machines plan decision 1). */
+    changeAccess(body: ChangeAccessBody) {
+      return call<{ version: number; head: number }>("POST", `${vault}/access-lists`, body);
+    },
+    /** Format 2: new keys for only the slices some device lost (machines plan decision 2). */
+    rotateSlices(body: RotateSlicesBody) {
+      return call<{ head: number; slices: { id: string; epoch: number }[] }>("POST", `${vault}/slice-epochs`, body);
     },
     readPairing(pairingId: string) {
       return call<PairingSlotOut>("GET", `${vault}/pairings/${pairingId}`);

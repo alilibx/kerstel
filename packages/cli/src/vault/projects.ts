@@ -70,8 +70,8 @@ export function readProjectRows(file: string): ProjectRecord[] {
 export function readEnvironmentFacts(
   file: string,
   dir: string | null,
-): { environments: string[]; checkout: { rootPath: string; environment: string | null } | null } {
-  const none = { environments: [], checkout: null };
+): { environments: string[]; checkout: { rootPath: string; environment: string | null } | null; machine: boolean } {
+  const none = { environments: [], checkout: null, machine: false };
   if (!existsSync(file)) return none;
   let db: Database | null = null;
   try {
@@ -93,7 +93,10 @@ export function readEnvironmentFacts(
           )
           .get({ $dir: canonicalRoot(dir) })
       : null;
-    return { environments, checkout: row ? { rootPath: row.root_path, environment: row.environment } : null };
+    const machine =
+      tables.has("vault_meta") &&
+      db.query<{ value: string }, [string]>("SELECT value FROM vault_meta WHERE key = ?").get("sync_machine")?.value === "1";
+    return { environments, checkout: row ? { rootPath: row.root_path, environment: row.environment } : null, machine };
   } catch {
     return none;
   } finally {

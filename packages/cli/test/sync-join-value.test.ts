@@ -68,8 +68,14 @@ describe("join value", () => {
     expect(parseJoinValue(text.slice(0, mid) + " " + text.slice(mid))).toBe("malformed");
   });
 
+  test("a machine's value says so, and only a machine's does", () => {
+    const machine = encodeJoinValue({ urls: ["https://sync.example.com"], pin: null, secret, machine: true });
+    expect(parseJoinValue(machine)).toEqual({ urls: ["https://sync.example.com"], pin: null, secret, machine: true });
+    expect(parseJoinValue(encodeJoinValue({ urls: ["https://sync.example.com"], pin: null, secret }))).not.toHaveProperty("machine");
+  });
+
   test("an unknown flag is malformed", () => {
-    const head = Buffer.concat([Buffer.from([0x02]), secret, Buffer.from("https://x.example")]);
+    const head = Buffer.concat([Buffer.from([0x04]), secret, Buffer.from("https://x.example")]);
     const sum = createHash("sha256").update(head).digest().subarray(0, 4);
     const text = JOIN_PREFIX + Buffer.concat([head, sum]).toString("base64url");
     expect(parseJoinValue(text)).toBe("malformed");

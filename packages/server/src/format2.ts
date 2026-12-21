@@ -383,7 +383,7 @@ export function createFormat2(ctx: Format2Context) {
    * next access list version with the device in it, and every slice key it
    * may read, sealed to it.
    */
-  function addDevice(caller: CallerRow, added: DeviceInput, body: Json): void {
+  function addDevice(caller: CallerRow, added: DeviceInput, body: Json, withDirectoryKey: boolean): void {
     const vaultId = caller.vault_id;
     const previous = latest(vaultId);
     if (entryOf(previous.list, caller.id)?.role !== "owner") fail(403, "forbidden", "Only an owner can add a device.");
@@ -395,15 +395,17 @@ export function createFormat2(ctx: Format2Context) {
     }
     listMatchesDevices(next, devicesOf(vaultId), "accessList");
     if (next.devices.filter((d) => d.role === "owner").length > 32) fail(409, "vault_full", "A vault holds at most 32 owners.");
+    if (entryOf(next, added.id)!.role !== "owner") {
+      // A machine holds no directory key (spec §6): a row sent for it anyway goes.
+      db.query("DELETE FROM sealed_keys WHERE vault_id = ? AND device_id = ?").run(vaultId, added.id);
+    } else if (!withDirectoryKey) {
+      fail(400, "bad_request", "sealedKey is required: one of your devices holds the directory key.");
+    }
     const sliceKeys = sealedMap(body.sliceKeys ?? {}, "sliceKeys", LIMITS.slicesPerVault);
     const slices = slicesOf(vaultId);
     const readable = slices.filter((s) => readersOf(next, s.id).includes(added.id));
     if (!sameSet(sliceKeys.keys(), readable.map((s) => s.id))) {
       fail(409, "vault_moved", "sliceKeys must hold every slice the new device may read, and no other. Fetch the keys and try again.");
-    }
-    if (entryOf(next, added.id)!.role !== "owner") {
-      // A machine holds no directory key (spec §6): its row in sealed_keys goes.
-      db.query("DELETE FROM sealed_keys WHERE vault_id = ? AND device_id = ?").run(vaultId, added.id);
     }
     const epochs = new Map(slices.map((s) => [s.id, s.epoch]));
     const insert = db.query("INSERT INTO slice_keys (vault_id, device_id, slice_id, epoch, sealed) VALUES (?, ?, ?, ?, ?)");

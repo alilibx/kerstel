@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { machineRefusesCommand } from "../sync/machine";
 import { delimiter, dirname, join, relative, sep } from "node:path";
 import { openContext, type CliContext } from "../context";
 import { cliCommand, isCompiledBinary } from "../daemon/spawn";
@@ -1284,6 +1285,11 @@ async function runInitSteps(options: InitOptions, prompter: Prompter): Promise<n
   const storedNames = options.dryRun ? readStoredReferences(vaultPath()) : null;
   const ctx = options.dryRun ? null : await openContext();
   try {
+    const refusedHere = ctx ? machineRefusesCommand(ctx.vault, "ks init") : null;
+    if (refusedHere) {
+      fail(refusedHere);
+      return 1;
+    }
     // Any value at all, shared or in some environment.
     const inVault = (ref: SecretRef): boolean =>
       ctx ? ctx.vault.describeSecret(ref) !== null : storedNames!.has(`${ref.scope}/${ref.key}`);

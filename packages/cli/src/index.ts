@@ -10,6 +10,7 @@ import { runCommand } from "./commands/run";
 import { uiCommand } from "./commands/ui";
 import { scanCommand } from "./commands/scan";
 import { syncCommand } from "./commands/sync";
+import { machineCommand } from "./commands/machine";
 import { getCommand, lsCommand, resolveCommand, rmCommand, setCommand } from "./commands/secrets";
 import { uninstallCommand } from "./commands/uninstall";
 import { updateCommand, versionCommand } from "./commands/update";
@@ -54,6 +55,10 @@ const COMMANDS = `Usage:
   ${cliName()} sync add-device | join <url> <code> | remove-device <name>
                                                 Pair a device, or remove one
   ${cliName()} sync [--keep local|remote]            Pull, push, and settle conflicts
+  ${cliName()} machine add <name> --grant <project:env> [--write] [--expires <when>] [--no-reveal]
+                                                Give a server, CI runner or agent sandbox only what it needs
+  ${cliName()} machine join <value> | ls | show <name>
+                                                Join as a machine, or look after machines
   ${cliName()} doctor [--verbose]                    Diagnose this machine's setup
   ${cliName()} scan [path] [--keys] [--all] [--json]
                                                 Find env files that still hold secrets
@@ -172,6 +177,8 @@ async function dispatch(command: string, args: string[]): Promise<number> {
       return await envCommand(args);
     case "sync":
       return await syncCommand(args);
+    case "machine":
+      return await machineCommand(args);
     case "scan":
       return await scanCommand(args);
     case "uninstall":

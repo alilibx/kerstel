@@ -115,7 +115,7 @@ export function forgedTicketMessage(): string {
 }
 
 /** Where the environment came from, for messages and `ks env`. */
-export type EnvironmentSource = "flag" | "ticket" | "shell" | "checkout" | "default";
+export type EnvironmentSource = "flag" | "ticket" | "shell" | "checkout" | "default" | "machine";
 
 export type EnvironmentChoice =
   /** The vault has no environments: every value is shared, and none is chosen. */
@@ -132,6 +132,11 @@ export interface ChooseInput {
   environments: string[];
   /** The deepest registered checkout containing the working directory, and its `ks env use`. */
   checkout?: { rootPath: string; environment: string | null } | null;
+  /**
+   * This device is a machine (spec §8.3). Its environments are the ones it
+   * was granted, and with nothing picked it uses its only one, never `dev`.
+   */
+  machine?: boolean;
 }
 
 /**
@@ -183,6 +188,16 @@ export function chooseEnvironment(input: ChooseInput): EnvironmentChoice {
     return { ok: true, environment: picked, source: "checkout", checkout: input.checkout!.rootPath };
   }
 
+  if (input.machine) {
+    if (known.size === 1) return { ok: true, environment: [...known][0]!, source: "machine" };
+    return {
+      ok: false,
+      message:
+        `This machine can read more than one environment (${[...known].sort().join(", ")}), and nothing picks one here. ` +
+        "Pick one for this checkout with: ks env use <name>",
+    };
+  }
+
   // No dev and nothing picked one: no environment, rather than an error, so
   // keys with one value for every environment still read. A per-environment
   // key fails on the read, saying to pass --env (lookupFailure).
@@ -203,6 +218,8 @@ export function describeSource(choice: Extract<EnvironmentChoice, { ok: true; en
       return `picked with ks env use in ${choice.checkout}`;
     case "default":
       return "the default";
+    case "machine":
+      return "this machine's only environment";
   }
 }
 
@@ -245,7 +262,15 @@ export function environmentFor(
     env: options.env ?? process.env,
     environments: vault.listEnvironments(),
     checkout: checkout ? { rootPath: checkout.rootPath, environment: checkout.environment ?? null } : null,
+    machine: isMachineVault(vault),
   });
+}
+
+/** The vault_meta flag a machine sets when it joins (machines plan decision 5), readable without the data key. */
+export const MACHINE_META = "sync_machine";
+
+export function isMachineVault(vault: Pick<Vault, "getMeta">): boolean {
+  return vault.getMeta(MACHINE_META) === "1";
 }
 
 /** Why a lookup found nothing, and what to type. Spec §4.2: it names the environment, and never falls back. */

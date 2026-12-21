@@ -670,3 +670,29 @@ describe("Sync", () => {
     });
   });
 });
+
+describe("Access", () => {
+  const NOW = Date.UTC(2026, 11, 21, 12);
+  const access = (machine: DoctorFacts["machine"]) => checkFor(gatherChecks(allPassFacts({ machine, now: NOW })), "Access");
+
+  test("only a machine has the row, naming its grants", () => {
+    expect(access(undefined)).toBeUndefined();
+    expect(access(null)).toBeUndefined();
+    expect(access({ grants: ["app:prod", "app:staging (write)"], expiresAt: null, noReveal: true })).toMatchObject({
+      status: "info",
+      detail: "a machine · app:prod, app:staging (write) · no reveal",
+    });
+  });
+
+  test("an end time warns a day ahead, and once passed is a problem", () => {
+    const at = (ms: number) => access({ grants: ["app:prod"], expiresAt: NOW + ms, noReveal: false });
+    expect(at(3 * 86_400_000)?.status).toBe("info");
+    expect(at(3 * 86_400_000)?.detail).toContain("until ");
+    expect(at(3_600_000)?.status).toBe("warn");
+    expect(at(3_600_000)?.detail).toContain("in under a day");
+    const ended = at(-1);
+    expect(ended?.status).toBe("problem");
+    expect(ended?.detail).toContain("ended ");
+    expect(ended?.fix).toContain("new end time");
+  });
+});

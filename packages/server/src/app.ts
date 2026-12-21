@@ -377,7 +377,8 @@ export function createApp(options: AppOptions): App {
   function addDevice(caller: DeviceRow, body: Json): Response {
     const added = device(body.device, "device");
     const epoch = count(body.epoch, "epoch");
-    const sealedKey = sealed(body.sealedKey, "sealedKey", LIMITS.sealedBytes);
+    // A machine joining a format-2 vault holds no directory key (spec §6), so it has none to send.
+    const sealedKey = body.sealedKey === undefined ? null : sealed(body.sealedKey, "sealedKey", LIMITS.sealedBytes);
     const pairingId = body.pairingId === undefined ? null : id(body.pairingId, "pairingId");
     // The confirmation the new device checks before it trusts the sealed key.
     // The server stores it and hands it on; it has no key to make one.
@@ -390,6 +391,7 @@ export function createApp(options: AppOptions): App {
     const row = db.transaction(() => {
       const vault = requireVault(vaultId);
       if (epoch !== vault.epoch) fail(409, "epoch_mismatch", `The vault is at key epoch ${vault.epoch}.`);
+      if (sealedKey === null && vault.format !== 2) fail(400, "bad_request", "sealedKey is required.");
       const devices = listDevices(vaultId);
       const most = vault.format === 2 ? LIMITS.devicesPerVaultV2 : LIMITS.devicesPerVault;
       if (devices.length >= most) fail(409, "vault_full", `A vault holds at most ${most} devices.`);
@@ -405,13 +407,15 @@ export function createApp(options: AppOptions): App {
       db.query(
         "INSERT INTO devices (vault_id, id, sign_pub, enc_pub, sealed_name, added_at, added_by, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
       ).run(vaultId, added.id, added.signPub, added.encPub, added.sealedName, t, caller.id);
-      db.query("INSERT INTO sealed_keys (vault_id, device_id, epoch, sealed) VALUES (?, ?, ?, ?)").run(
-        vaultId,
-        added.id,
-        epoch,
-        sealedKey,
-      );
-      if (vault.format === 2) f2.addDevice(caller, added, body);
+      if (sealedKey !== null) {
+        db.query("INSERT INTO sealed_keys (vault_id, device_id, epoch, sealed) VALUES (?, ?, ?, ?)").run(
+          vaultId,
+          added.id,
+          epoch,
+          sealedKey,
+        );
+      }
+      if (vault.format === 2) f2.addDevice(caller, added, body, sealedKey !== null);
       return getDevice(vaultId, added.id)!;
     })();
     return json(201, deviceOut(row));
@@ -527,7 +531,12 @@ export function createApp(options: AppOptions): App {
   function openPairing(caller: DeviceRow, body: Json): Response {
     ownerOnly(caller);
     const pairingId = id(body.pairingId, "pairingId");
-    const expiresAt = now() + TIMING.pairingTtlMs;
+    // `machine add --valid`: a machine is often set up long after its owner ran the command.
+    const validMs = body.validMs === undefined ? TIMING.pairingTtlMs : count(body.validMs, "validMs");
+    if (validMs < 60_000 || validMs > TIMING.pairingMaxTtlMs) {
+      fail(400, "bad_request", `validMs must be between a minute and ${TIMING.pairingMaxTtlMs / 3_600_000} hours.`);
+    }
+    const expiresAt = now() + validMs;
     db.transaction(() => {
       const open = db
         .query<{ n: number }, [string, number]>("SELECT COUNT(*) AS n FROM pairings WHERE vault_id = ? AND expires_at > ?")

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { accessListHash, signAccessList, type AccessEntry, type AccessList, type SignedAccessList } from "../src/access-list";
-import { newId } from "../src/protocol";
-import { Device, blob, body, harness, vaultWithDevice, type Harness } from "./helpers";
+import { newId, TIMING } from "../src/protocol";
+import { Device, anonymous, blob, body, harness, vaultWithDevice, type Harness } from "./helpers";
 
 /** What a format-2 client sends with every request. */
 const V2 = { "kerstel-sync-format": "2", "kerstel-version": "0.6.0" };
@@ -697,5 +697,48 @@ describe("machines", () => {
     expect(prod).toBeDefined();
     expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/devices`)).status).toBe(403);
     expect((await v2(owner, "GET", `/v1/vaults/${owner.vaultId}/devices`)).status).toBe(200);
+  });
+
+  test("a machine joins with slice keys and no directory key; an owner still needs one, and so does a format-1 vault", async () => {
+    const { owner, chain } = await v2Vault();
+    const prod = await createSlice(owner, [owner]);
+    const machine = new Device(h, owner.vaultId);
+    const grants: Grants = [{ slice: prod, access: "read" }];
+    const add = (added: Device, devices: AccessEntry[], sliceKeys: Record<string, string>) => {
+      const accessList = chain.next(devices, owner);
+      return { accessList, res: v2(owner, "POST", `/v1/vaults/${owner.vaultId}/devices`, { device: added.input(), epoch: 1, accessList, sliceKeys }) };
+    };
+
+    const laptop = new Device(h, owner.vaultId);
+    const ownerTry = add(laptop, [entryOf(owner), entryOf(laptop)], {});
+    const refused = await ownerTry.res;
+    expect(refused.status).toBe(400);
+    expect((await body(refused)).message).toContain("directory key");
+
+    const machineTry = add(machine, [entryOf(owner), machineEntry(machine, grants)], { [prod]: blob(80) });
+    expect((await machineTry.res).status).toBe(201);
+    chain.accept(machineTry.accessList);
+    expect(await keysOf(machine)).toEqual([prod]);
+    expect((await v2(machine, "GET", `/v1/vaults/${owner.vaultId}/keys`)).status).toBe(200);
+    expect(h.db.query("SELECT COUNT(*) AS n FROM sealed_keys WHERE device_id = ?").get(machine.id)).toEqual({ n: 0 });
+
+    const v1 = await vaultWithDevice(h);
+    const res = await v1.call("POST", `/v1/vaults/${v1.vaultId}/devices`, { device: new Device(h, v1.vaultId).input(), epoch: 1 });
+    expect(res.status).toBe(400);
+    expect((await body(res)).message).toBe("sealedKey is required.");
+  });
+
+  test("a pairing slot for a machine may stay open up to a day", async () => {
+    const { owner } = await v2Vault();
+    const base = `/v1/vaults/${owner.vaultId}`;
+    for (const validMs of [59_999, TIMING.pairingMaxTtlMs + 1, "8h"]) {
+      expect((await v2(owner, "POST", `${base}/pairings`, { pairingId: newId(), validMs })).status).toBe(400);
+    }
+    const pairingId = newId();
+    expect((await v2(owner, "POST", `${base}/pairings`, { pairingId, validMs: 8 * 3_600_000 })).status).toBe(201);
+    h.clock.t += TIMING.pairingTtlMs + 1;
+    expect(await body(await anonymous(h, "GET", `/v1/pairings/${pairingId}`))).toEqual({ state: "waiting" });
+    h.clock.t += 8 * 3_600_000;
+    expect((await anonymous(h, "GET", `/v1/pairings/${pairingId}`)).status).toBe(404);
   });
 });

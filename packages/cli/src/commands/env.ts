@@ -1,4 +1,5 @@
 import { openContext } from "../context";
+import { machineRefusesCommand } from "../sync/machine";
 import { currentDir } from "../current-dir";
 import { DEFAULT_ENVIRONMENT, describeSource, environmentFor, environmentNameProblem } from "../environment";
 import { createBackup } from "../init/backup";
@@ -90,6 +91,11 @@ async function addEnvironments(names: string[]): Promise<number> {
   }
   const ctx = await openContext();
   try {
+    const refused = machineRefusesCommand(ctx.vault, "ks env add");
+    if (refused) {
+      fail(refused);
+      return 1;
+    }
     const before = new Set(ctx.vault.listEnvironments());
     // Spec §4.1: the first environment brings the default with it, so code
     // on your devices always has one to read without anyone picking.
@@ -131,6 +137,11 @@ async function removeEnvironment(args: string[]): Promise<number> {
   const name = names[0]!;
   const ctx = await openContext();
   try {
+    const refused = machineRefusesCommand(ctx.vault, "ks env rm");
+    if (refused) {
+      fail(refused);
+      return 1;
+    }
     if (!ctx.vault.listEnvironments().includes(name)) {
       fail(`There is no ${name} environment.`);
       return 1;
@@ -182,6 +193,11 @@ async function renameEnvironment(args: string[]): Promise<number> {
   }
   const ctx = await openContext();
   try {
+    const refused = machineRefusesCommand(ctx.vault, "ks env rename");
+    if (refused) {
+      fail(refused);
+      return 1;
+    }
     const environments = ctx.vault.listEnvironments();
     if (!environments.includes(from)) {
       fail(`There is no ${from} environment.`);

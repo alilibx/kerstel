@@ -49,6 +49,10 @@ export const SYNC_META = {
   signers: "sync_signers",
   /** Format 2: the owners whose signed key seals this device accepts, ID to signing key, as JSON. */
   sealers: "sync_sealers",
+  /** "1" on a machine (machines plan decision 5). Also read without the data key, by `environment.ts`. */
+  machine: "sync_machine",
+  /** On one of your devices: the machine joins `machine add` opened, as sealed JSON (plan decision 6). */
+  machineJoins: "sync_machine_joins",
 } as const;
 
 /** A slice key this device holds. Environments spec §6. */

@@ -11,6 +11,8 @@ export interface JoinValue {
   /** SHA-256 of the server certificate's public key (SPKI), 32 bytes. */
   pin: Buffer | null;
   secret: Buffer;
+  /** From `machine add`: the device joins as a machine, with `machine join`. */
+  machine?: boolean;
 }
 
 export const JOIN_PREFIX = "ks1-";
@@ -18,6 +20,7 @@ export const JOIN_PREFIX = "ks1-";
 const CHECKSUM_BYTES = 4;
 const MAX_URLS = 4;
 const FLAG_PIN = 0x01;
+const FLAG_MACHINE = 0x02;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 function checksum(bytes: Buffer): Buffer {
@@ -38,7 +41,7 @@ export function encodeJoinValue(v: JoinValue): string {
     throw new Error(`the pin must be ${PIN_BYTES} bytes`);
   }
   const head = Buffer.concat([
-    Buffer.from([v.pin ? FLAG_PIN : 0]),
+    Buffer.from([(v.pin ? FLAG_PIN : 0) | (v.machine ? FLAG_MACHINE : 0)]),
     v.secret,
     v.pin ?? Buffer.alloc(0),
     Buffer.from(v.urls.join("\n"), "utf8"),
@@ -61,7 +64,7 @@ export function parseJoinValue(text: string): JoinValue | "malformed" | "newer" 
   const head = bytes.subarray(0, bytes.length - CHECKSUM_BYTES);
   if (!checksum(head).equals(bytes.subarray(head.length))) return "malformed";
   const flags = head[0] as number;
-  if ((flags & ~FLAG_PIN) !== 0) return "malformed";
+  if ((flags & ~(FLAG_PIN | FLAG_MACHINE)) !== 0) return "malformed";
   let at = 1;
   const secret = Buffer.from(head.subarray(at, at + PAIRING_SECRET_BYTES));
   at += PAIRING_SECRET_BYTES;
@@ -73,7 +76,7 @@ export function parseJoinValue(text: string): JoinValue | "malformed" | "newer" 
   if (head.length <= at) return "malformed";
   const urls = head.subarray(at).toString("utf8").split("\n");
   if (urls.length > MAX_URLS || urls.some((u) => u.length === 0 || CONTROL.test(u))) return "malformed";
-  return { urls, pin, secret };
+  return flags & FLAG_MACHINE ? { urls, pin, secret, machine: true } : { urls, pin, secret };
 }
 
 export type JoinInput =
@@ -81,7 +84,7 @@ export type JoinInput =
   | { error: "malformed" | "newer" | "empty" | "bad-code" }
   | { error: "bad-url"; url: string };
 
-const COMMAND_WORDS = new Set(["ks", "kerstel", "sync", "join"]);
+const COMMAND_WORDS = new Set(["ks", "kerstel", "sync", "machine", "join"]);
 
 /**
  * `words` are the arguments after `join`, or a pasted line split on whitespace. A value the

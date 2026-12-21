@@ -67,6 +67,10 @@ ks sync server [update|address <url>|manage <ssh-host>|stop|remove]
                                                   # Look after the server this device set up
 ks sync add-device / ks sync join [<value>]       # Pair another device with one pasted value
 ks sync remove-device <name>                      # Remove a device and replace the sync key
+ks machine add <name> --grant <project:env> [--write] [--expires <when>]
+                                                  # Give a server, CI runner or sandbox one project's secrets in one environment
+ks machine join [<value>|-]                       # On the machine: join with the line machine add showed
+ks machine ls [--json] / ks machine show <name>   # List machines, or one machine's grants and keys
 ks sync [--keep local|remote]                     # Pull, push, and settle conflicts
 ks update [--check]                               # Install the latest release
 ks uninstall [--dry-run] [--yes] [--force]        # Restore every project, then remove Kerstel
