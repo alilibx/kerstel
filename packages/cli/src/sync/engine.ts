@@ -16,7 +16,7 @@ import {
 } from "./crypto";
 import { SyncHttpError, type SyncClient } from "./http";
 import { adoptUpgrade, conflictValue2, pull2, push2, rotate2, settle2, syncOnce2 } from "./engine2";
-import { completePendingJoins, machineSelf } from "./machine";
+import { completePendingJoins, machineSelf, removeExpiredMachines } from "./machine";
 import { needsFullPull, saveHead, setFullPull, writeSync, type SyncConfig } from "./state";
 
 /**
@@ -33,6 +33,8 @@ export interface SyncContext {
   dataKey: Buffer;
   config: SyncConfig;
   client: SyncClient;
+  /** The clock end times are judged by: Date.now, or a test's. */
+  now?: () => number;
 }
 
 export interface SyncReport {
@@ -48,10 +50,14 @@ export interface SyncReport {
   refused: string[];
   /** Machines this sync finished adding, by name: their `machine add` had stopped waiting (spec §8.2). */
   machines: string[];
+  /** Machines this sync removed because their end time passed (spec §8.5), each with the keys it could read. */
+  expired: { name: string; keys: string[] }[];
+  /** Why removing a machine past its end time failed this time; the next sync tries again. */
+  expiredProblem?: string;
 }
 
 export function emptyReport(): SyncReport {
-  return { applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [] };
+  return { applied: [], pushed: [], conflicts: [], backups: [], refused: [], machines: [], expired: [] };
 }
 
 const key = (ref: SecretRef) => `${ref.scope}\0${ref.key}`;
@@ -320,7 +326,15 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncReport> {
     await syncOnce2(ctx, report);
     report.conflicts = openConflicts(ctx.vault);
     // A machine that answered its join value after `machine add` stopped waiting.
-    if (!machineSelf(ctx)) report.machines = await completePendingJoins(ctx);
+    if (!machineSelf(ctx)) {
+      report.machines = await completePendingJoins(ctx);
+      // The first of your devices to sync after a machine's end time removes it.
+      try {
+        report.expired = await removeExpiredMachines(ctx, report);
+      } catch (error) {
+        report.expiredProblem = (error as Error).message;
+      }
+    }
     return report;
   }
   await pull(ctx, report);

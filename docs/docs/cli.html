@@ -326,8 +326,24 @@
 <td><code>kerstel machine show &lt;name&gt;</code></td>
 <td>One machine: its end time, when it last synced, and each grant with the names of the keys it covers, never a value.</td>
 </tr>
+<tr>
+<td><code>kerstel machine grant &lt;name&gt; &lt;project:env&gt;… [--write]</code></td>
+<td>Give a machine more: another environment, another project, or write where it reads. It changes no key: the machine gets the keys of what it now reads, and on its next sync it pulls them, values already set included. A machine never writes a value shared by every environment.</td>
+</tr>
+<tr>
+<td><code>kerstel machine revoke &lt;name&gt; &lt;project:env&gt;… [--write]</code></td>
+<td>Take grants away. A project&#39;s shared values go with its last grant. The keys of what it loses are replaced: every value there is encrypted again under a new key that only your devices and the machines still granted it get, so it can&#39;t read what&#39;s set from now on, and on its next sync it deletes the values it held there. It then names the keys it could read, to rotate at the provider: <code>prod-1 could read 3 keys, and may have kept them. Rotate any it should no longer hold at the provider: …</code>. With <code>--write</code> it takes away write only and keeps read: no key changes, and the values the machine wrote there are signed again by this device, so your devices keep accepting them.</td>
+</tr>
+<tr>
+<td><code>kerstel machine extend &lt;name&gt; --expires &lt;when&gt;</code></td>
+<td>Move a machine&#39;s end time, to <code>8h</code>, <code>7d</code>, a date such as <code>2027-01-31</code>, or <code>never</code> to take it away. No key changes.</td>
+</tr>
+<tr>
+<td><code>kerstel machine remove &lt;name&gt;</code></td>
+<td>Remove a machine: it is out of the vault, the server refuses it, and the keys of everything it could read are replaced, as with <code>revoke</code>. It names the keys it could read, to rotate at the provider. A machine still waiting to join is forgotten, and its line stops working.</td>
+</tr>
 </tbody></table>
-</div><p>A machine shows in <code>sync devices</code> too, and <code>doctor</code> on a machine has an <strong>Access</strong> row: what it was granted, a warning in the day before its end time, and a problem once it has passed. <code>sync off</code> on a machine stops it syncing and keeps what it pulled; it stays in the vault until one of your devices removes it with <code>kerstel sync remove-device &lt;name&gt;</code>.</p>
+</div><p>A machine shows in <code>sync devices</code> too, and <code>doctor</code> on a machine has an <strong>Access</strong> row: what it was granted, a warning in the day before its end time, and a problem once it has passed. At a machine&#39;s end time the server refuses it, and the first of your devices to sync after it, background syncs included, removes it as <code>machine remove</code> does and names the keys to rotate. After a background sync, the next command you run prints them. <code>sync off</code> on a machine stops it syncing and keeps what it pulled; it stays in the vault until one of your devices removes it with <code>kerstel machine remove &lt;name&gt;</code>.</p>
 <h2>Daemon and diagnostics</h2>
 <div class="table-wrap"><table>
 <thead>

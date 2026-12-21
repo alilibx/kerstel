@@ -71,6 +71,10 @@ ks machine add <name> --grant <project:env> [--write] [--expires <when>]
                                                   # Give a server, CI runner or sandbox one project's secrets in one environment
 ks machine join [<value>|-]                       # On the machine: join with the line machine add showed
 ks machine ls [--json] / ks machine show <name>   # List machines, or one machine's grants and keys
+ks machine grant|revoke <name> <project:env>... [--write]
+                                                  # Change what a machine may read or write
+ks machine extend <name> --expires <when|never>   # Move a machine's end time
+ks machine remove <name>                          # Remove a machine and replace the keys it could read
 ks sync [--keep local|remote]                     # Pull, push, and settle conflicts
 ks update [--check]                               # Install the latest release
 ks uninstall [--dry-run] [--yes] [--force]        # Restore every project, then remove Kerstel

@@ -11,12 +11,12 @@ import {
 import { isId, isPublicKey } from "../../../server/src/protocol";
 import { environmentNameProblem, isMachineVault } from "../environment";
 import type { Vault } from "../vault/store";
-import { openPairingAnswer, pairingConfirmation, sealName } from "./crypto";
-import { ensureSlice, refreshTrust, sealSliceKeyFor, trustedList } from "./engine2";
+import { openPairingAnswer, pairingConfirmation, sealName, verifiedName } from "./crypto";
+import { changeMachines, ensureSlice, refreshTrust, sealSliceKeyFor, trustedList } from "./engine2";
 import { parseSliceName, SHARED_SLICE, sliceName } from "./format2";
 import { SyncHttpError } from "./http";
 import { SYNC_META, loadSync, sealed, unsealed, type SyncConfig } from "./state";
-import type { SyncContext } from "./engine";
+import type { SyncContext, SyncReport } from "./engine";
 
 /**
  * Machines: devices with a grant (environments and machines spec §8, plan
@@ -371,4 +371,58 @@ export function machineAccess(vault: Vault, dataKey: Buffer): MachineAccess | nu
 export function machineRefusesCommand(vault: Vault, command: string): string | null {
   if (!isMachineVault(vault)) return null;
   return `${command} runs on your own devices. A machine holds only what it was granted: change it from one of your devices.`;
+}
+
+// ---- Changing and removing machines, on one of your devices ------------------------------------
+
+/** The keys a slice holds values for: `scope:env`'s per-environment values, or `scope:*`'s shared ones. */
+export function keysInSlice(vault: Vault, name: string): string[] {
+  const where = parseSliceName(name);
+  if (!where) return [];
+  return vault
+    .listSecrets(where.scope)
+    .filter((s) => (where.environment === "" ? s.environments === null : s.environments?.includes(where.environment)))
+    .map((s) => s.key)
+    .sort();
+}
+
+/** Every key the slices hold, once each, sorted: what a machine could read in them. */
+export function keysInSlices(vault: Vault, names: string[]): string[] {
+  return [...new Set(names.flatMap((name) => keysInSlice(vault, name)))].sort();
+}
+
+/** The names of the slices `entry` reads, from this device's slices. */
+export function sliceNamesOf(ctx: SyncContext, entry: AccessEntry | undefined): string[] {
+  return (entry?.grants ?? []).map((g) => ctx.config.v2!.slices.find((s) => s.id === g.slice)?.name).filter((n): n is string => n !== undefined);
+}
+
+/**
+ * Removes every machine past its end time (spec §8.5): the keys of the slices
+ * it could read are replaced. Each with the keys it could read, to rotate at
+ * the provider. Names come from the directory key; one that doesn't open is
+ * named by its ID.
+ */
+export async function removeExpiredMachines(ctx: SyncContext, report: SyncReport): Promise<{ name: string; keys: string[] }[]> {
+  const now = (ctx.now ?? Date.now)();
+  // Chosen again from the list each attempt starts from, so one another
+  // owner extended meanwhile stays.
+  const expired = (list: AccessList) => list.devices.filter((d) => d.role === "machine" && d.expiresAt !== undefined && d.expiresAt <= now).map((d) => d.id);
+  if (expired(trustedList(ctx).list).length === 0) return [];
+  // Names first: the server forgets a device it removes.
+  const { devices } = await ctx.client.devices();
+  const result = await changeMachines(ctx, { devices: (list) => list.devices, remove: expired }, report);
+  // The keys come from this device's values after the change, which pulled first.
+  return result.removed.map((id) => {
+    const d = devices.find((x) => x.id === id);
+    const name = d ? verifiedName(ctx.config.syncKey, ctx.config.vaultId, d)?.name : undefined;
+    const entry = result.before.devices.find((x) => x.id === id);
+    return { name: name ?? `a machine (${id.slice(0, 6)})`, keys: keysInSlices(ctx.vault, sliceNamesOf(ctx, entry)) };
+  });
+}
+
+/** `prod-1 could read 12 keys. Rotate any it should no longer hold at the provider: …` (spec §8.5). */
+export function rotateAdvice(name: string, keys: string[]): string | null {
+  if (keys.length === 0) return null;
+  const n = `${keys.length} ${keys.length === 1 ? "key" : "keys"}`;
+  return `${name} could read ${n}, and may have kept them. Rotate any it should no longer hold at the provider: ${keys.join(", ")}`;
 }

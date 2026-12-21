@@ -693,6 +693,6 @@ describe("Access", () => {
     const ended = at(-1);
     expect(ended?.status).toBe("problem");
     expect(ended?.detail).toContain("ended ");
-    expect(ended?.fix).toContain("new end time");
+    expect(ended?.fix).toContain("machine extend");
   });
 });
