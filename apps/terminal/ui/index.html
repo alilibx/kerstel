@@ -53,6 +53,14 @@
     </div>
   </div>
 
+  <div class="pal" id="settings" hidden>
+    <div class="palbox setbox" id="setBox" role="dialog" aria-modal="true" aria-labelledby="setTitle" tabindex="-1">
+      <div class="sethead" id="setTitle">Settings</div>
+      <div class="setrows" id="setRows"></div>
+      <div class="palfoot"><span><kbd>↑↓</kbd> move</span><span><kbd>←→</kbd> change</span><span><kbd>Esc</kbd> close</span></div>
+    </div>
+  </div>
+
   <div class="pal ask" id="ask" hidden>
     <div class="palbox askbox" role="alertdialog" aria-modal="true" aria-labelledby="askText">
       <p class="asktext" id="askText"></p>
@@ -69,6 +77,8 @@
   <script src="vendor/addon-web-links.js"></script>
   <div class="toast" id="toast" hidden></div>
 
+  <script src="theme.js"></script>
+  <script src="settings.js"></script>
   <script src="tabs.js"></script>
   <script src="ask.js"></script>
   <script src="notify.js"></script>

@@ -60,6 +60,7 @@ description: A calm terminal for macOS and Linux with Kerstel built in. Your sec
 - Drop files on a pane to type their paths at the prompt, quoted for the shell. Nothing runs until you press Enter.
 - Your windows and tabs come back when you reopen it, splits and names included, with a fresh shell in each folder. Scrollback, output and commands are never saved.
 - A row of key hints that lights up as you use them. Hide it once you know them.
+- Settings (⌘,) for the font, text size, a light or dark look, and the rest, applied to every window at once.
 - A command palette (⌘K) with your recent commands. Picking one types it at the prompt; nothing runs until you press Enter.
 </section>
 

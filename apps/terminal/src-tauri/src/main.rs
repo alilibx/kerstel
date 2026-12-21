@@ -6,6 +6,7 @@ mod links;
 mod notify;
 mod pty;
 mod session;
+mod settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -123,6 +124,8 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &Submenu::with_items(app, &name, true, &[
             &PredefinedMenuItem::about(app, None, None)?,
             &sep()?,
+            &item("settings", "Settings…", "CmdOrCtrl+,")?,
+            &sep()?,
             &PredefinedMenuItem::services(app, None)?,
             &sep()?,
             &PredefinedMenuItem::hide(app, None)?,
@@ -205,8 +208,10 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(pty::Sessions::default())
         .manage(session::Session::default())
+        .manage(settings::Store::default())
         .setup(|app| {
             app.state::<session::Session>().load(app.handle());
+            app.state::<settings::Store>().load(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -245,6 +250,8 @@ fn main() {
             session::session_save,
             session::session_restore,
             session::session_flushed,
+            settings::settings_get,
+            settings::settings_set,
         ])
         .build(tauri::generate_context!())
         .expect("Kerstel Terminal failed to start")

@@ -6,21 +6,6 @@
   "use strict";
   const { invoke, Channel } = window.__TAURI__.core;
 
-  const THEME = {
-    background: "#00000000", foreground: "#ececef", cursor: "#4ade80", cursorAccent: "#202124",
-    selectionBackground: "rgba(74, 222, 128, 0.25)",
-    black: "#2b2c30", red: "#f87171", green: "#4ade80", yellow: "#fbbf24",
-    blue: "#7aa2ff", magenta: "#c084fc", cyan: "#5eead4", white: "#d4d4d8",
-    brightBlack: "#6b6b70", brightRed: "#fca5a5", brightGreen: "#86efac", brightYellow: "#fde68a",
-    brightBlue: "#a5c0ff", brightMagenta: "#d8b4fe", brightCyan: "#99f6e4", brightWhite: "#ffffff",
-  };
-
-  // Search highlights. xterm takes decoration colours only as #RRGGBB.
-  const FIND_COLORS = {
-    matchBackground: "#2c3d31", matchOverviewRuler: "#4ade80",
-    activeMatchBackground: "#3f7a52", activeMatchBorder: "#4ade80", activeMatchColorOverviewRuler: "#4ade80",
-  };
-
   function fmtDuration(ms) {
     if (ms < 1000) return `${Math.round(ms)}ms`;
     if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
@@ -34,6 +19,7 @@
      * @param {HTMLElement} o.host  where the pane's element goes
      * @param {string} o.cwd        the folder its shell starts in
      * @param {number} o.fontSize
+     * @param {{colors: object, fontFamily: string, optionAsMeta: boolean}} o.look  from the settings (setLook)
      * @param {(pane: Pane) => void} o.onChange   its folder, branch or title changed
      * @param {(pane: Pane, cmd: string, code: number, ms: number) => void} o.onCommandDone
      * @param {(pane: Pane) => void} [o.onFocus]
@@ -58,6 +44,7 @@
       this.exited = false;
       this.disposed = false;
       this.pending = [];
+      this.look = o.look;
 
       // The pane is a flex item with no padding, so its size is exactly its share
       // of the split; the terminal sits inset inside it.
@@ -69,16 +56,16 @@
       o.host.append(this.el);
       const term = (this.term = new Terminal({
         allowProposedApi: true,
-        fontFamily: '"JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+        fontFamily: o.look.fontFamily,
         fontSize: o.fontSize,
         lineHeight: 1.3,
         cursorBlink: true,
         cursorStyle: "bar",
         cursorWidth: 2,
         scrollback: 10000,
-        macOptionIsMeta: true,
+        macOptionIsMeta: o.look.optionAsMeta,
         allowTransparency: true,
-        theme: THEME,
+        theme: o.look.colors.term,
         // OSC 8 hyperlinks. Only http, https and file links are opened, by Rust.
         linkHandler: {
           allowNonHttpProtocols: true,
@@ -450,6 +437,12 @@
     focus() { this.term.focus(); }
     paste(text) { this.term.paste(text); }
     setFontSize(size) { this.term.options.fontSize = size; this.refit(); }
+    /** Colours, font and the Option key, when a setting changes. */
+    setLook(look) {
+      this.look = look;
+      Object.assign(this.term.options, { theme: look.colors.term, fontFamily: look.fontFamily, macOptionIsMeta: look.optionAsMeta });
+      this.refit();
+    }
     clear() {
       this.term.clear();
       this.lastDivider = -1;
@@ -462,7 +455,7 @@
      * next (or previous) one. Throws on a bad regular expression.
      */
     find(query, { caseSensitive = false, regex = false, back = false, incremental = false } = {}) {
-      const opts = { caseSensitive, regex, incremental, decorations: FIND_COLORS };
+      const opts = { caseSensitive, regex, incremental, decorations: this.look.colors.find };
       return back ? this.search.findPrevious(query, opts) : this.search.findNext(query, opts);
     }
     clearFind() {
