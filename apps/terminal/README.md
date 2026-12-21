@@ -22,7 +22,14 @@ adds a few quiet helpers:
   commands are never saved. Turn it off in Settings.
 - **Settings** (⌘, or Ctrl+Shift+, on Linux): font, text size, a light or dark look (or follow
   the system), Option as Meta on macOS, when to hear about long commands, reopening windows, key
-  hints, and the quick terminal's shortcut. A change applies to every window at once.
+  hints, the quick terminal's shortcut, and checking for updates. A change applies to every window at once.
+- **Updates itself**: at launch and every few hours it reads the latest release's `latest.json`
+  from GitHub. When a new version is out, a notice at the bottom right offers **Restart to update**
+  and **Later**. Nothing downloads, installs or restarts until you click, and restarting asks
+  first when a program is running. The macOS app and the AppImage replace themselves, and only
+  with an update signed with the key in `tauri.conf.json`. The `.deb` can't, so its notice links
+  to [kerstel.dev/terminal](https://kerstel.dev/terminal). **Check for updates…** in the palette
+  (and the app menu on macOS) checks now. Turn the automatic check off in Settings.
 - **Quick terminal**: choose a shortcut in Settings, such as ⌥Space, and it shows and hides a
   terminal at the top of the screen from any app. It hides when you click elsewhere and keeps its
   tabs. Off by default, and not available on Wayland.
@@ -88,6 +95,9 @@ Download it from [kerstel.dev/terminal](https://kerstel.dev/terminal): a `.dmg` 
   in a PTY with `portable-pty` and streams its output to the window.
 - `src-tauri/shell/` holds the zsh and bash hooks. They emit standard OSC 133 prompt and command
   marks, OSC 7 for the current folder, and OSC 6973 with the command text.
+- `src-tauri/src/update.rs` checks for a new version with Tauri's updater plugin and installs it
+  when you choose Restart to update. `scripts/updater-manifest.ts` writes the `latest.json` it
+  reads, in the release workflow.
 - `src-tauri/src/kerstel.rs` finds, installs and runs Kerstel. The panel runs the *installed*
   `kerstel` with `--json`, and only an allowlisted set of commands; secrets reach `kerstel set`
   on stdin, never in arguments.
@@ -115,6 +125,11 @@ cd apps/terminal
 bun run dev                          # run it
 bun run build                        # .app and .dmg on macOS, .deb and .AppImage on Linux
 ```
+
+`bun run build` leaves out the signed update bundles, which need the release's signing key. The
+release workflow builds those (see `AGENTS.md`, Releasing). A build run with plain
+`cargo tauri build` makes them, and stops with "no private key" unless `TAURI_SIGNING_PRIVATE_KEY`
+is set.
 
 `cd src-tauri && cargo test` runs the Rust tests, and `bun test apps/terminal` (from the repo root) the
 tab model, split layout and shell integration tests. A plain `cargo build` needs `bun run prepare-app`

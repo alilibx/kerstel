@@ -27,4 +27,9 @@ describe("the question before closing", () => {
   test("asks to quit when quitting", () => {
     expect(say(["ssh"], "in Kerstel Terminal", true)).toBe("**ssh** is running in Kerstel Terminal. Quit anyway?");
   });
+
+  test("asks to restart when restarting to update", () => {
+    expect(say(["vim", "ssh"], "in Kerstel Terminal", "Restart to update"))
+      .toBe("**vim** and **ssh** are running in Kerstel Terminal. Restart to update anyway?");
+  });
 });

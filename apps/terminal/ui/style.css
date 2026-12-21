@@ -317,4 +317,23 @@ body.quick { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10
 .toastgo { all: unset; margin-left: 12px; color: var(--accent); font-weight: 600; cursor: pointer; }
 .toastgo:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 
+/* A new version: a quiet card at the bottom right that stays until you choose.
+   Below the palette, Settings and the question before closing, and beside the Kerstel panel. */
+.update {
+  position: fixed; right: 16px; bottom: 58px; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 8px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 7px 8px 7px 14px;
+  font-size: 12.5px; box-shadow: 0 12px 30px var(--shadow); z-index: 9; animation: rise .14s ease-out;
+}
+.update[hidden] { display: none; }
+.workspace:has(.kpanel:not([hidden])) ~ .update { right: 356px; max-width: calc(100vw - 372px); }
+.updatetext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update button {
+  font: 12px var(--sans); color: var(--mute); background: none; border: 1px solid transparent;
+  border-radius: 6px; padding: 4px 9px; cursor: pointer; white-space: nowrap;
+}
+.update button:hover { color: var(--text); border-color: var(--line); }
+.update .updatego { color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
+.update button:disabled { opacity: .5; cursor: default; }
+.update button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 .kpanel .kmute { overflow-wrap: anywhere; }

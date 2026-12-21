@@ -25,6 +25,8 @@
     { key: "hints", label: "Key hints", kind: "choice", options: [[true, "Shown"], [false, "Hidden"]] },
     { key: "quickShortcut", label: "Quick terminal", kind: "shortcut",
       note: "A shortcut that works in any app shows and hides a terminal at the top of the screen. Press Enter, then the keys; Delete turns it off." },
+    { key: "checkUpdates", label: "Check for updates automatically", kind: "choice", options: [[true, "On"], [false, "Off"]],
+      note: "At launch and every few hours. Nothing installs until you choose Restart to update." },
   ];
 
   /** The rows to show on this computer. */

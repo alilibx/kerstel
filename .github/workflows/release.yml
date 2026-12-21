@@ -164,13 +164,16 @@ jobs:
     # scripts/sidecar.ts before bundling). macOS builds are signed and
     # notarized when the APPLE_* secrets are set (see AGENTS.md, Releasing).
     # Without them the .dmg is unsigned and the job summary says so.
+    # With TAURI_SIGNING_PRIVATE_KEY it also builds the signed bundles the app
+    # updates itself from: the .app as a .tar.gz, and the AppImage's signature.
+    # `app` is in the macOS bundles because only it makes the .app.tar.gz.
     needs: verify
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15, target: aarch64-apple-darwin, os: macos, arch: arm64, bundles: dmg }
-          - { runner: macos-15-intel, target: x86_64-apple-darwin, os: macos, arch: x64, bundles: dmg }
+          - { runner: macos-15, target: aarch64-apple-darwin, os: macos, arch: arm64, bundles: "app,dmg" }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, os: macos, arch: x64, bundles: "app,dmg" }
           # 22.04, so the AppImage and .deb run on older glibc too.
           - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, os: linux, arch: x64, bundles: "deb,appimage" }
     runs-on: ${{ matrix.runner }}
@@ -239,21 +242,52 @@ jobs:
             echo "::warning::No Apple signing secrets: the Kerstel Terminal .dmg is unsigned. macOS will warn when it's opened."
             echo "⚠️ Kerstel Terminal (${{ matrix.arch }}) is **unsigned**: set the APPLE_* secrets (AGENTS.md, Releasing)." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Update signing
+        id: updater
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Without the key, the build must not make update bundles: Tauri fails
+          # a build that has a public key and no private key to sign with.
+          if [ "$HAS_KEY" = true ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "config={\"version\":\"$VERSION\"}" >> "$GITHUB_OUTPUT"
+          else
+            echo "config={\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":false}}" >> "$GITHUB_OUTPUT"
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY: Kerstel Terminal (${{ matrix.os }} ${{ matrix.arch }}) has no update bundle, so installed apps won't be offered this release."
+            echo "⚠️ Kerstel Terminal (${{ matrix.os }} ${{ matrix.arch }}) has **no signed update bundle**: set the TAURI_SIGNING_PRIVATE_KEY secrets (AGENTS.md, Releasing). This release publishes no latest.json." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Build
         working-directory: apps/terminal/src-tauri
         env:
-          VERSION: ${{ needs.verify.outputs.version }}
-        run: cargo tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "{\"version\":\"$VERSION\"}"
+          CONFIG: ${{ steps.updater.outputs.config }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$CONFIG"
       - name: Collect
+        env:
+          UPDATER: ${{ steps.updater.outputs.signed }}
         run: |
           set -euo pipefail
           b="apps/terminal/src-tauri/target/${{ matrix.target }}/release/bundle"
+          name="kerstel-terminal-${{ matrix.os }}-${{ matrix.arch }}"
           mkdir -p out
+          # The update bundles keep the names latest.json gives them
+          # (apps/terminal/scripts/updater-manifest.ts).
           if [ "${{ matrix.os }}" = macos ]; then
-            cp "$b"/dmg/*.dmg "out/kerstel-terminal-macos-${{ matrix.arch }}.dmg"
+            cp "$b"/dmg/*.dmg "out/$name.dmg"
+            if [ "$UPDATER" = true ]; then
+              cp "$b"/macos/*.app.tar.gz "out/$name.app.tar.gz"
+              cp "$b"/macos/*.app.tar.gz.sig "out/$name.app.tar.gz.sig"
+            fi
           else
-            cp "$b"/deb/*.deb "out/kerstel-terminal-linux-${{ matrix.arch }}.deb"
-            cp "$b"/appimage/*.AppImage "out/kerstel-terminal-linux-${{ matrix.arch }}.AppImage"
+            cp "$b"/deb/*.deb "out/$name.deb"
+            cp "$b"/appimage/*.AppImage "out/$name.AppImage"
+            if [ "$UPDATER" = true ]; then
+              cp "$b"/appimage/*.AppImage.sig "out/$name.AppImage.sig"
+            fi
           fi
           ls -la out
       - name: Smoke test
@@ -261,9 +295,17 @@ jobs:
           EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
           SIGNED: ${{ steps.signing.outputs.signed }}
           NOTARIZED: ${{ steps.signing.outputs.notarized }}
+          UPDATER: ${{ steps.updater.outputs.signed }}
         run: |
           set -euo pipefail
+          if [ "$UPDATER" = true ]; then
+            for sig in out/*.sig; do test -s "$sig"; test -s "${sig%.sig}"; done
+          fi
           if [ "${{ matrix.os }}" = macos ]; then
+            if [ "$UPDATER" = true ]; then
+              # The update holds the whole app (grep -c reads to the end, so tar never gets SIGPIPE).
+              test "$(tar -tzf out/*.app.tar.gz | grep -cx 'Kerstel Terminal.app/Contents/MacOS/kerstel-terminal')" = 1
+            fi
             hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" out/*.dmg
             app="$RUNNER_TEMP/dmg/Kerstel Terminal.app"
             test -x "$app/Contents/MacOS/kerstel-terminal"
@@ -370,6 +412,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: apps/terminal/scripts/updater-manifest.ts
+          sparse-checkout-cone-mode: false
+          path: src
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
       - uses: actions/download-artifact@v4
         with:
           name: binaries
@@ -383,8 +433,32 @@ jobs:
         with:
           name: release-notes
           path: notes
+      - name: Kerstel Terminal's latest.json
+        # What installed apps read, at releases/latest/download/latest.json, to
+        # update themselves. Only when every update bundle was signed: the
+        # updater refuses a latest.json with a platform missing.
+        run: |
+          set -euo pipefail
+          if ls release/*.app.tar.gz.sig release/*.AppImage.sig >/dev/null 2>&1; then
+            # A platform without its signature leaves out latest.json, not the release.
+            if bun src/apps/terminal/scripts/updater-manifest.ts "$GITHUB_REF_NAME" release "$GITHUB_REPOSITORY"; then
+              cat release/latest.json
+            else
+              rm -f release/latest.json
+              echo "::warning::Some Kerstel Terminal update bundles weren't signed, so no latest.json."
+              echo "⚠️ No **latest.json**: some of Kerstel Terminal's update bundles weren't signed. Installed apps won't be offered this release." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "::warning::No signed Kerstel Terminal update bundles, so no latest.json: installed apps won't be offered this release."
+            echo "⚠️ No **latest.json**: Kerstel Terminal's update bundles weren't signed (TAURI_SIGNING_PRIVATE_KEY, AGENTS.md, Releasing). Installed apps won't be offered this release." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Checksums, with Kerstel Terminal
-        run: cd release && sha256sum kerstel-* > SHA256SUMS && cat SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd release
+          files=(kerstel-*)
+          if [ -f latest.json ]; then files+=(latest.json); fi
+          sha256sum "${files[@]}" > SHA256SUMS && cat SHA256SUMS
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
