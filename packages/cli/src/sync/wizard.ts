@@ -3,6 +3,7 @@ import type { CliContext } from "../context";
 import { enableSync, serverValueTarget, type SyncDeps } from "../commands/sync";
 import { CancelledError, ClackPrompter, type Choice, DefaultsPrompter, type Prompter } from "../init/prompts";
 import { fail, info, ok } from "../output";
+import { leftMachineProblem } from "../environment";
 import { cliName } from "../ui/cli-name";
 import { VERSION } from "../version";
 import { serverPlace } from "../commands/sync-server";
@@ -95,6 +96,12 @@ export async function runWizard(ctx: CliContext, deps: WizardDeps): Promise<numb
         `Sync is already on for this vault. Run ${cliName()} sync server to see the server, or ${cliName()} sync add-device to add a device.`,
       );
       return 0;
+    }
+    // Before any server is installed for a vault that can't use it.
+    const left = leftMachineProblem(ctx.vault);
+    if (left) {
+      fail(left);
+      return 1;
     }
     const prompter = deps.prompter ?? new ClackPrompter();
     const route = await prompter.select(

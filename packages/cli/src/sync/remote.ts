@@ -207,3 +207,47 @@ export function localHost(deps: HostDeps = {}): Host {
     },
   };
 }
+
+/**
+ * What `machine add --ssh` runs on the host (machines spec §8.1), under `sh`
+ * whatever the login shell is: `kerstel` from PATH or where install.sh puts
+ * it, installed first when there is none, then `kerstel machine join -`,
+ * which reads the value from stdin. install.sh needs bash and curl, so both
+ * are checked first. The installer's own stdin is the download, never the
+ * value.
+ */
+export const MACHINE_JOIN_SCRIPT = [
+  "set -e",
+  'k="$(command -v kerstel || true)"',
+  'if [ -z "$k" ] && [ -x "$HOME/.local/bin/kerstel" ]; then k="$HOME/.local/bin/kerstel"; fi',
+  'if [ -z "$k" ]; then',
+  '  echo "Installing Kerstel on $(hostname)..." >&2',
+  "  for tool in bash curl; do",
+  '    if ! command -v "$tool" >/dev/null 2>&1; then echo "Installing Kerstel needs $tool, which isn\'t here. Install it, then run machine add again." >&2; exit 3; fi',
+  "  done",
+  "  curl -fsSL https://kerstel.dev/install.sh </dev/null | bash >&2",
+  '  k="$HOME/.local/bin/kerstel"',
+  "fi",
+  'exec "$k" machine join -',
+].join("\n");
+
+/**
+ * `machine add --ssh`: joins `target` as a machine over the system `ssh`, so
+ * the user's keys, agent, config and known-hosts checks apply. The value goes
+ * on the session's stdin, so it never shows in a process list or a shell
+ * history. The host's output is copied here as it arrives. The exit code.
+ */
+export async function sshMachineJoin(target: string, value: string, deps: { spawn?: SpawnFn; write?: (text: string) => void } = {}): Promise<number> {
+  // `-oProxyCommand=…` as a host would be an option, and run a command here.
+  if (!target || target.startsWith("-")) throw new Error(`Not an SSH host: ${target}`);
+  const config = process.env.KERSTEL_TEST_SSH_CONFIG;
+  const argv = ["ssh", ...(config ? ["-F", config] : []), "-T", "-o", "LogLevel=error", target, `sh -c ${quote(MACHINE_JOIN_SCRIPT)}`];
+  const proc = (deps.spawn ?? defaultSpawn)(argv, { stdin: `${value}\n` });
+  const write = deps.write ?? defaultWrite;
+  const copy = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) write(decoder.decode(chunk, { stream: true }));
+  };
+  const [code] = await Promise.all([proc.exited, copy(proc.stdout), copy(proc.stderr)]);
+  return code;
+}

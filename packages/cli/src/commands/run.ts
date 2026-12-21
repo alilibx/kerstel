@@ -1,5 +1,5 @@
 import { openContext } from "../context";
-import { TICKET_VARIABLE, environmentFor, issueTicket, lookupFailure, takeEnvFlag } from "../environment";
+import { TICKET_VARIABLE, environmentFor, issueTicket, lookupFailure, machineEndedProblem, takeEnvFlag } from "../environment";
 import { fail } from "../output";
 import { isShorthand, parseReference } from "../reference";
 import { cliName } from "../ui/cli-name";
@@ -35,6 +35,11 @@ export async function runCommand(rawArgs: string[]): Promise<number> {
     const choice = environmentFor(ctx.vault, { flag: flags.env });
     if (!choice.ok) {
       fail(choice.message);
+      return 1;
+    }
+    const ended = machineEndedProblem(ctx.vault);
+    if (ended) {
+      fail(ended);
       return 1;
     }
     for (const [name, value] of Object.entries(process.env)) {

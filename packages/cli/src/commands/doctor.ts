@@ -15,7 +15,11 @@ import { renderTable } from "../ui/table";
 import { SYMBOLS, theme } from "../ui/theme";
 import { glanceSync } from "../sync/background";
 import { readInstallRecord } from "../sync/install-record";
-import { machineAccess } from "../sync/machine";
+import { listMachines, machineAccess, machineSelf } from "../sync/machine";
+import { trustedList } from "../sync/engine2";
+import type { SyncContext } from "../sync/engine";
+import { resolveWithin } from "../sync/host-facts";
+import { contextFor } from "./sync";
 import { loadSync, SYNC_META, type SyncConfig } from "../sync/state";
 import { syncTimer, type TimerStatus } from "../sync/timer";
 import { githubReleases } from "../update/release-source";
@@ -148,6 +152,28 @@ async function installedServerVersion(ctx: CliContext): Promise<string | null> {
   return config === null ? null : serverVersion(config, {}, SERVER_CHECK_MS, ctx.vault.getMeta(SYNC_META.lastAddress));
 }
 
+/**
+ * On one of your devices with format-2 sync, the vault's machines (machines
+ * spec §8.4), from the list this device holds and the server's device rows.
+ * Undefined where there are none to show. When the server doesn't answer in
+ * time, each machine still shows from the list, by ID, with its end time, so
+ * one past it is still reported.
+ */
+async function yourMachines(ctx: CliContext): Promise<DoctorFacts["machines"]> {
+  let sync: SyncContext | null;
+  try {
+    sync = contextFor(ctx, {});
+  } catch {
+    return undefined;
+  }
+  if (!sync?.config.v2 || machineSelf(sync)) return undefined;
+  const listed = trustedList(sync).list.devices.filter((d) => d.role === "machine");
+  if (listed.length === 0) return undefined;
+  const views = await resolveWithin(() => listMachines(sync, false).catch(() => null), null, SERVER_CHECK_MS);
+  if (views) return views.map(({ name, expiresAt, lastSeen, version }) => ({ name, expiresAt, lastSeen, version }));
+  return listed.map((d) => ({ name: `a machine (${d.id.slice(0, 6)})`, expiresAt: d.expiresAt ?? null, lastSeen: null, version: null, offline: true }));
+}
+
 /** Where `doctor` looks for the newest release. Injectable so tests never call GitHub. */
 export interface DoctorDeps {
   latestVersion: () => Promise<string | null>;
@@ -193,6 +219,7 @@ export async function doctorCommand(
     const sync = glanceSync(ctx.vault.file);
     // Also overlapped. It gives up after SERVER_CHECK_MS, so an offline server never holds doctor up longer.
     const installedServer = sync.on && readInstallRecord() !== null ? installedServerVersion(ctx) : undefined;
+    const machines = sync.on ? yourMachines(ctx) : undefined;
     let timer: TimerStatus | undefined;
     if (sync.on) {
       try {
@@ -226,6 +253,7 @@ export async function doctorCommand(
       now: Date.now(),
       serverVersion: await installedServer,
       machine: machineAccess(ctx.vault, ctx.dataKey),
+      machines: await machines,
     };
 
     const checks = gatherChecks(facts);
@@ -235,6 +263,9 @@ export async function doctorCommand(
     const machineLines = renderChecks(checks.filter((check) => check.group === "machine"));
     if (verbose) machineLines.push("", ...verboseLines(facts));
     step("This machine", machineLines);
+
+    const machinesLines = checks.filter((check) => check.group === "machines");
+    if (machinesLines.length > 0) step("Your machines", renderChecks(machinesLines));
 
     if (project) {
       const title = project.scope ? `This project · ${project.scope}` : "This project";

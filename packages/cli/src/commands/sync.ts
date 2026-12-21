@@ -73,7 +73,7 @@ import { cliName } from "../ui/cli-name";
 import type { SyncKey, Vault } from "../vault/store";
 import { TIMING, isId, isPublicKey, newId } from "../../../server/src/protocol";
 import { entryOf, parseAccessList } from "../../../server/src/access-list";
-import { MACHINE_META } from "../environment";
+import { MACHINE_META, keepMachineLimits, leftMachineProblem, machineLimits, noRevealProblem } from "../environment";
 import { machineSelf, machineSummary, rotateAdvice } from "../sync/machine";
 import { formatPin, isHttps, parsePin } from "../../../server/src/pin";
 import { parseServerValue } from "../sync/server-value";
@@ -106,6 +106,8 @@ export interface SyncDeps {
   stdin?: () => Promise<string>;
   /** Whether standard input is a terminal, where `--server-value -` asks at a hidden prompt. Defaults to the real stream. */
   stdinIsTerminal?: boolean;
+  /** For tests: `machine add --ssh`'s join on the host, in place of the system `ssh`. Its exit code. */
+  sshJoin?: (target: string, value: string) => Promise<number>;
 }
 
 /** How often each side of a pairing asks the server for news. The new device's polls count against a per-address limit of 30 a minute. */
@@ -397,6 +399,11 @@ export async function enableSync(
       fail(`Sync is already on for this vault. Run ${cliName()} sync status to see where.`);
       return 1;
     }
+    const left = leftMachineProblem(ctx.vault);
+    if (left) {
+      fail(left);
+      return 1;
+    }
     const vaultId = newId();
     const deviceId = newId();
     const keys = generateDeviceKeys();
@@ -678,6 +685,11 @@ async function run(args: string[], deps: SyncDeps, open: () => Promise<CliContex
     if (!sync) {
       notOn();
       return 1;
+    }
+    const refused = reveal ? noRevealProblem(ctx.vault) : null;
+    if (refused) {
+      fail(refused);
+      return 2;
     }
     let report: SyncReport | null = null;
     try {
@@ -1072,9 +1084,14 @@ async function off(args: string[], deps: SyncDeps, open: () => Promise<CliContex
         fail("A machine can't delete the vault. Turn sync off without --delete-vault.");
         return 2;
       }
-      forgetSync(ctx.vault);
+      // What it pulled stays, and so do its end time and --no-reveal.
+      const limits = machineLimits(ctx.vault);
+      ctx.vault.transaction(() => {
+        forgetSync(ctx.vault);
+        keepMachineLimits(ctx.vault, limits);
+      });
       removeTimer(deps);
-      ok("Sync is off for this machine. What it pulled stays here.");
+      ok("Sync is off for this machine. What it pulled stays here, with its end time and --no-reveal.");
       info(`It stays in the vault, with its grants, until one of your own devices removes it: ${cliName()} machine remove <name>`);
       return 0;
     }
@@ -1365,6 +1382,11 @@ export async function join(
   try {
     if (loadSync(ctx.vault, ctx.dataKey)) {
       fail(`Sync is already on for this vault. To join another one, run ${cliName()} sync off first.`);
+      return 1;
+    }
+    const left = leftMachineProblem(ctx.vault);
+    if (left) {
+      fail(left);
       return 1;
     }
     // A machine's vault holds what it was granted and nothing else: anything

@@ -16,7 +16,8 @@ function shellQuote(path: string): string {
 export type CheckStatus = "pass" | "warn" | "problem" | "info";
 
 export interface Check {
-  group: "machine" | "project";
+  /** "machine" is this computer; "machines" the machines your vault holds (machines spec §8.4). */
+  group: "machine" | "machines" | "project";
   status: CheckStatus;
   label: string;
   detail: string;
@@ -61,6 +62,8 @@ export interface DoctorFacts {
   serverVersion?: string | null;
   /** On a machine: what it was granted, from the access list it trusts. Omitted elsewhere. */
   machine?: MachineAccess | null;
+  /** On one of your devices: the vault's machines. Omitted, or null when the server didn't answer. */
+  machines?: { name: string; expiresAt: number | null; lastSeen: number | null; version: string | null; offline?: boolean }[] | null;
 }
 
 /** "macos" -> "macOS Keychain", etc. Falls back to the raw name if new. */
@@ -478,6 +481,33 @@ function accessCheck(facts: DoctorFacts): Check | null {
   return { group: "machine", status: "info", label: "Access", detail: parts.join(" · ") };
 }
 
+/**
+ * Machines spec §8.4: on one of your devices, a line per machine: its last
+ * sync, an end time passed with the machine still there, or an older Kerstel.
+ */
+function machinesChecks(facts: DoctorFacts): Check[] {
+  const now = facts.now ?? Date.now();
+  return (facts.machines ?? []).map((m): Check => {
+    const label = printable(m.name);
+    const parts = [m.offline ? "the server didn't answer, so its name and last sync are unknown" : m.lastSeen === null ? "hasn't synced yet" : `last synced ${ago(m.lastSeen, now)}`];
+    if (m.version) parts.push(`Kerstel ${printable(m.version)}`);
+    if (m.expiresAt !== null && m.expiresAt <= now) {
+      return {
+        group: "machines",
+        status: "problem",
+        label,
+        detail: `${parts.join(" · ")} · its access ended ${new Date(m.expiresAt).toLocaleString()}, and it is still in the vault, so only the server keeps new values from it`,
+        fix: `${facts.cli} sync, which removes it and replaces the keys it could read`,
+      };
+    }
+    if (m.version && isOlderRelease(m.version, facts.version)) {
+      return { group: "machines", status: "warn", label, detail: `${parts.join(" · ")}, older than this Kerstel`, fix: `on ${label}: ${facts.cli} update` };
+    }
+    if (m.expiresAt !== null) parts.push(`until ${new Date(m.expiresAt).toLocaleString()}`);
+    return { group: "machines", status: "info", label, detail: parts.join(" · ") };
+  });
+}
+
 /** Spec §6. Order matches the mockup: machine checks, then project checks. */
 export function gatherChecks(facts: DoctorFacts): Check[] {
   const checks: Check[] = [
@@ -499,6 +529,8 @@ export function gatherChecks(facts: DoctorFacts): Check[] {
 
   const shortcut = shortcutCheck(facts);
   if (shortcut) checks.push(shortcut);
+
+  checks.push(...machinesChecks(facts));
 
   if (facts.project) {
     const scope = scopeCheck(facts.project, facts.cli);

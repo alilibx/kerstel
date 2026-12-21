@@ -696,3 +696,42 @@ describe("Access", () => {
     expect(ended?.fix).toContain("machine extend");
   });
 });
+
+describe("Your machines", () => {
+  const NOW = Date.UTC(2026, 11, 21, 12);
+  const lines = (machines: DoctorFacts["machines"]) =>
+    gatherChecks(allPassFacts({ machines, now: NOW, version: "0.8.0" })).filter((c) => c.group === "machines");
+
+  test("a line per machine: its last sync and Kerstel, and its end time", () => {
+    expect(lines(undefined)).toEqual([]);
+    expect(lines(null)).toEqual([]);
+    const [fine, fresh] = lines([
+      { name: "prod-1", expiresAt: NOW + 86_400_000, lastSeen: NOW - 60_000, version: "0.8.0" },
+      { name: "ci", expiresAt: null, lastSeen: null, version: null },
+    ]);
+    expect(fine).toMatchObject({ status: "info", label: "prod-1" });
+    expect(fine!.detail).toContain("Kerstel 0.8.0 · until ");
+    expect(fresh).toMatchObject({ status: "info", label: "ci", detail: "hasn't synced yet" });
+  });
+
+  test("one past its end time and still in the vault is a problem; an older Kerstel a warning", () => {
+    const [ended, old] = lines([
+      { name: "temp", expiresAt: NOW - 1, lastSeen: NOW - 3_600_000, version: "0.8.0" },
+      { name: "old-box", expiresAt: null, lastSeen: NOW - 60_000, version: "0.7.0" },
+    ]);
+    expect(ended).toMatchObject({ status: "problem", label: "temp" });
+    expect(ended!.detail).toContain("still in the vault, so only the server keeps new values from it");
+    expect(ended!.fix).toBe("ks sync, which removes it and replaces the keys it could read");
+    expect(old).toMatchObject({ status: "warn", label: "old-box", fix: "on old-box: ks update" });
+    expect(old!.detail).toContain("Kerstel 0.7.0, older than this Kerstel");
+  });
+});
+
+test("Your machines: with the server unreachable, a machine past its end time is still a problem", () => {
+  const NOW = Date.UTC(2026, 11, 21, 12);
+  const [line] = gatherChecks(
+    allPassFacts({ now: NOW, machines: [{ name: "a machine (abc123)", expiresAt: NOW - 1, lastSeen: null, version: null, offline: true }] }),
+  ).filter((c) => c.group === "machines");
+  expect(line).toMatchObject({ status: "problem", label: "a machine (abc123)" });
+  expect(line!.detail).toContain("the server didn't answer");
+});

@@ -222,7 +222,7 @@ export function update(state: State, event: Event): Result {
     case "auditLoaded":
       return done(withList({ ...state, audit: event.view, loading: false }, "audit", {}));
     case "error":
-      return done({ ...state, loading: false, status: { text: event.message, tone: "problem" } });
+      return done({ ...state, loading: false, pendingReveal: null, status: { text: event.message, tone: "problem" } });
     case "revealed":
       // Cancelled by a key since, or an answer to an older request: never shown.
       if (state.pendingReveal?.id !== event.id) return done(state);

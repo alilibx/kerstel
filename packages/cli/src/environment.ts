@@ -7,6 +7,8 @@ import { formatReference, type SecretRef } from "./reference";
 import { cliName } from "./ui/cli-name";
 import { canonicalRoot } from "./vault/projects";
 import type { Lookup, Vault } from "./vault/store";
+import { entryOf, parseAccessList, type SignedAccessList } from "../../server/src/access-list";
+import { SYNC_META } from "./sync/state";
 
 /**
  * Environments: which value of a per-environment key code reads. Environments
@@ -271,6 +273,89 @@ export const MACHINE_META = "sync_machine";
 
 export function isMachineVault(vault: Pick<Vault, "getMeta">): boolean {
   return vault.getMeta(MACHINE_META) === "1";
+}
+
+/**
+ * On a machine, its end time and `--no-reveal`, from its own entry in the
+ * access list it trusts. Read without the data key, so the daemon, `run` and
+ * `resolve` can ask. Null on one of your devices, or with no list to read.
+ */
+export function machineLimits(vault: Pick<Vault, "getMeta">): MachineLimits | null {
+  if (!isMachineVault(vault)) return null;
+  try {
+    const signed = JSON.parse(vault.getMeta(SYNC_META.accessList) ?? "null") as SignedAccessList | null;
+    const deviceId = vault.getMeta(SYNC_META.deviceId);
+    const entry = signed && deviceId ? entryOf(parseAccessList(signed.body), deviceId) : undefined;
+    if (entry?.role === "machine") return { expiresAt: entry.expiresAt ?? null, noReveal: entry.noReveal === true };
+  } catch {
+    // Fall through to what `sync off` kept.
+  }
+  // A machine that turned sync off keeps its limits (`keepMachineLimits`).
+  try {
+    const kept = JSON.parse(vault.getMeta(MACHINE_LIMITS_META) ?? "null") as MachineLimits | null;
+    if (kept && typeof kept === "object") return { expiresAt: typeof kept.expiresAt === "number" ? kept.expiresAt : null, noReveal: kept.noReveal === true };
+  } catch {
+    // A garbled row: the most careful reading.
+    return { expiresAt: 0, noReveal: true };
+  }
+  return null;
+}
+
+export interface MachineLimits {
+  expiresAt: number | null;
+  noReveal: boolean;
+}
+
+/**
+ * The vault_meta row a machine's end time and `--no-reveal` stay in after
+ * `sync off`, which deletes the access list: the values it pulled stay, and
+ * so do the limits on them. Not a sync setting, so `forgetSync` keeps it.
+ */
+export const MACHINE_LIMITS_META = "machine_limits";
+
+/** Before `sync off` on a machine: keeps its flag and limits once the sync settings are gone. Call after `forgetSync`, with what `machineLimits` read before it. */
+export function keepMachineLimits(vault: Pick<Vault, "setMeta">, limits: MachineLimits | null): void {
+  vault.setMeta(MACHINE_META, "1");
+  if (limits) vault.setMeta(MACHINE_LIMITS_META, JSON.stringify(limits));
+}
+
+/**
+ * A vault a machine left with `sync off`: it holds what that machine was
+ * granted, under its limits, so `sync setup` and `sync join` refuse to make
+ * it a vault of your own. Null elsewhere.
+ */
+export function leftMachineProblem(vault: Pick<Vault, "getMeta">): string | null {
+  if (!isMachineVault(vault)) return null;
+  return (
+    "This vault belonged to a machine that turned sync off. It holds what that machine was granted, so it can't become a vault of your own. " +
+    "Start one in another folder: KERSTEL_HOME=<folder> kerstel sync join …"
+  );
+}
+
+/**
+ * Spec §8.5: a machine past its end time stops handing out values. A
+ * courtesy, not enforcement: the server refuses it, and your devices remove
+ * it. Null while it may.
+ */
+export function machineEndedProblem(vault: Pick<Vault, "getMeta">, now: number = Date.now()): string | null {
+  const limits = machineLimits(vault);
+  if (limits?.expiresAt == null || limits.expiresAt > now) return null;
+  return (
+    `This machine's access ended ${new Date(limits.expiresAt).toLocaleString()}, so Kerstel here no longer hands out values. ` +
+    `To give it more time, run on one of your own devices: ${cliName()} machine extend <its name> --expires <when>`
+  );
+}
+
+/**
+ * Spec §10: on a machine added with `--no-reveal`, why Kerstel won't print a
+ * value. Null where it may. Apps still get theirs through `exec` and `run`.
+ */
+export function noRevealProblem(vault: Pick<Vault, "getMeta">): string | null {
+  if (!machineLimits(vault)?.noReveal) return null;
+  return (
+    "This machine was added with --no-reveal, so Kerstel here doesn't print, copy or write out values. " +
+    `Apps still get theirs through ${cliName()} exec and ${cliName()} run.`
+  );
 }
 
 /** Why a lookup found nothing, and what to type. Spec §4.2: it names the environment, and never falls back. */

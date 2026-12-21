@@ -83,6 +83,27 @@ What a hostile server, or anyone who takes it over, can do:
 
 Removing a device replaces the sync key, but the removed device already had every value. Rotate a secret at its provider if that device should no longer hold it.
 
+## Machines
+
+A [machine](/docs/machines) is a server, CI runner or agent sandbox you add with `kerstel machine add`. Each project and environment has its own key, and a machine holds only the keys of what it was granted. The server never sends it anything else, not even as ciphertext. It never holds the key that opens device names, project names or the environment list, so it can't learn what else the vault holds.
+
+Every value and every change to who may read or write is signed. A device checks the signature against a signed list of devices and machines, and only your own devices can sign a new version of that list. A key that decrypts is not enough to write, so a machine that may only read can't slip in a value your devices would accept.
+
+| Who | Can |
+| --- | --- |
+| A machine with read access | Read the values it was granted until it is removed or its end time passes. Nothing else: it can't write, can't learn the names of other projects or environments, and holds no other key. |
+| A machine with write access | Also change the values of its environments, never a value shared by every environment. |
+| One of your devices | Everything. Only your devices add, change and remove machines. |
+| The sync server | Withhold or delay changes, and serve a new device an old value. It can't read, write, delete or grant. |
+
+**What the server also sees with machines:** how many projects and environments a vault has, as random IDs, which device may read or write which of them, each device's role, end time and `--no-reveal`, and which Kerstel each device runs. It still never sees a project, environment, key or device name.
+
+**Removing a machine** replaces the keys of exactly what it could read, so it can't read what's set from then on. A machine can't tell a removal from a server that stopped answering it, so it doesn't wipe what it already pulled. Kerstel names those keys, to rotate at the provider.
+
+**An end time** is checked three times: by Kerstel on the machine, which stops handing out values, which is a courtesy; by the server, which refuses the machine; and by the first of your devices to sync afterwards, which removes it. Until one of your devices syncs, only the server's check keeps new values from it.
+
+**`--no-reveal` is a guardrail, not a boundary.** Kerstel on that machine refuses to print a value: `get --reveal`, `resolve`, a reveal in `kerstel ui` or Kerstel Terminal, `sync --reveal`, and `uninstall` writing values back into files. Apps still get their values, which is the point. A program running as the same OS user can still read the machine's key and decrypt its vault, and an app can print its own environment, so run an agent as a different OS user from the one that owns `~/.kerstel` where you can. What keeps your other environments safe is the grant, not the flag.
+
 ## Supply chain
 
 From their default source, GitHub Releases, the installer and `kerstel update` download over TLS and verify the release checksum before writing anything, and the update is staged beside the target and renamed into place. A mirror set with `KERSTEL_RELEASES_URL` or `KERSTEL_DOWNLOAD_BASE` must be `https://`, since a mirror serves both the binary and the checksum, and over plain HTTP anyone on the path could replace the pair. Both refuse any other address, naming the variable, and so does a download that redirects away from `https://`. Only `http://` to this machine (`127.0.0.1`, `localhost`) is allowed, for local mirrors and tests. `kerstel update` says which mirror it is using, and `install.sh` accepts a `KERSTEL_VERSION` only in the form `0.1.0`. The checksums are published alongside the binaries, which proves the download arrived intact but not who built it: whoever can alter a release can forge both. Signing them is [issue #49](https://github.com/alilibx/kerstel/issues/49).
@@ -99,6 +120,8 @@ Plaintext leaves the vault in six places:
 4. **On your terminal**, when `kerstel resolve ks:<scope>/<KEY>` prints a value to stdout.
 5. **In `kerstel ui`**, when you press `r` on a secret. The value replaces the dots on that row until your next key, and a `reveal` audit row is written first, as for `get --reveal`. The UI draws on the terminal's alternate screen, which is discarded on exit, so the value does not stay in your scrollback.
 6. **Back in your `.env` files**, when `kerstel uninstall` restores them. That is the point of the command; it warns afterwards, and names any restored file git already tracks.
+
+On a machine added with `--no-reveal`, Kerstel refuses 3 to 6, and only the first two remain.
 
 Plaintext never appears in log output, error messages, or audit rows. One exception exists in `kerstel init`: its overview prints values it classifies as configuration, such as `PORT=3000`. A name that says it is a credential wins over a `PUBLIC_`, `VITE_` or `NEXT_PUBLIC_` prefix, and a value with a known token prefix (`sk_`, `AIza`, `ghp_`, a JWT) is never printed, whatever its key is called. Neither is a URL with a password in it, a query parameter named like a credential (`token=`, `api_key=`, `sig=`, `auth=`), or a long path segment that mixes letters and digits, as webhook tokens do. Everything else is shown only as its length.
 

@@ -2,6 +2,7 @@ import { scanProjectRefs, type ProjectRefs } from "../project-refs";
 import { formatReference, type SecretRef } from "../reference";
 import { rotationCheck } from "../audit/report";
 import type { AuditAction, AuditCounts, AuditRow, Vault } from "../vault/store";
+import { machineEndedProblem, noRevealProblem } from "../environment";
 
 /**
  * What the UI reads from and writes to the vault. Terminal UI spec §4.2: the
@@ -90,6 +91,9 @@ export function vaultData(vault: Vault, environment: string | null = null): UiDa
       };
     },
     reveal(ref) {
+      // Shown as the UI's status line: the message names no value.
+      const refused = noRevealProblem(vault) ?? machineEndedProblem(vault);
+      if (refused) throw new Error(refused);
       if (!vault.lookupSecret(ref, environment).found) return null;
       // Written before the value is read for display, as `get --reveal` does:
       // a reveal that is not recorded is one the audit log denies happened.
