@@ -8,7 +8,7 @@ order: 9
 
 <p class="lede">A machine is a server, a CI runner, or an agent's sandbox that gets only what you grant it, such as <code>myapp</code> in <code>prod</code>. It never holds a key for anything else, so it can't read anything else, not even as ciphertext.</p>
 
-Your laptops are your **devices**: each holds every value and can change anything. A machine is different. You add it from one of your devices, it gets the keys of exactly the projects and environments you name, and it reads only, unless you let it write. Machines use [sync](/docs/sync) and [environments](/docs/environments), so set those up first. A machine needs a `kerstel-server` from 0.7.1 or later.
+Your laptops are your **devices**: each holds every value and can change anything. A machine is different. You add it from one of your devices, it gets the keys of exactly the projects and environments you name, and it reads only, unless you let it write. Machines use [sync](/docs/sync) and [environments](/docs/environments), so set those up first. A machine needs a `kerstel-server` from 0.8.0 or later.
 
 ## Add a machine
 

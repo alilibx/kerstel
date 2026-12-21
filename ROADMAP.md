@@ -81,12 +81,9 @@ What Kerstel ships, in order. A box is ticked only once the feature is merged to
 - [x] Settings: font, a light theme that follows the system, and Option as Meta ([#155](https://github.com/alilibx/kerstel/issues/155))
 - [x] A quick terminal on a global shortcut you choose ([#156](https://github.com/alilibx/kerstel/issues/156))
 
-## 0.7.1: Kerstel Terminal updates itself
+## 0.8.0: machines, and Kerstel Terminal updates itself
 
 - [x] Kerstel Terminal checks for a new version and updates in place when you choose Restart to update (the macOS app and the AppImage), or links to the download for a `.deb`
-
-## 0.8.0: machines
-
 - [x] Machines: give a server, a CI runner, or an agent's sandbox only one project's secrets in one environment, read-only unless granted write, optionally until an end time, enforced by encryption ([#133](https://github.com/alilibx/kerstel/issues/133))
 
 ## Next: access gating

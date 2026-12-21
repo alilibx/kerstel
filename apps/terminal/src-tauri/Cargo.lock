@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "kerstel-terminal"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "dirs 6.0.0",
